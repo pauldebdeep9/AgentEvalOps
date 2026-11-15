@@ -158,8 +158,10 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `refs_version` is a JSON integer from 1, so `validate-bundle` and
   `rescore` give one answer. From format 0.5, each task run's verdict in
   `summary.json` must be what the orchestrator's own `verdict()` makes of
-  its evaluators' results, and the counts, causes, pass^k and category
-  roll-ups what its `tally()` and `aggregate()` make of the verdicts.
+  its evaluators' results, and the counts, causes and pass^k what its
+  `tally()` and `aggregate()` make of the verdicts; from 0.6, where
+  `controls.json` records each scenario's category, the category roll-ups
+  too.
   `triage` now validates first, as `gate` and `rescore` already did.
   Closes four holes older than R42: a duplicated control id and a bool ref
   index that validated and rescored `MATCH`, a flipped summary verdict
