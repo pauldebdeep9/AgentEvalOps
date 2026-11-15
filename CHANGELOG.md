@@ -148,6 +148,26 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **One bundle, one reading** (2026-11-16; R43, `4d0da4d`, green on CI and
+  Package). Every bundle record is parsed by one strict parser, which
+  refuses a key repeated inside one JSON object, and `validate-bundle`
+  loads every record through the typed loaders every other command uses.
+  A duplicated control id, task run, evaluator row, end state, tool call
+  or trace step is a validation error naming the file, the key and both
+  positions. A JSON bool is refused wherever a number is read, and
+  `refs_version` is a JSON integer from 1, so `validate-bundle` and
+  `rescore` give one answer. From format 0.5, each task run's verdict in
+  `summary.json` must be what the orchestrator's own `verdict()` makes of
+  its evaluators' results, and the counts, causes, pass^k and category
+  roll-ups what its `tally()` and `aggregate()` make of the verdicts.
+  `triage` now validates first, as `gate` and `rescore` already did.
+  Closes four holes older than R42: a duplicated control id and a bool ref
+  index that validated and rescored `MATCH`, a flipped summary verdict
+  (review finding 9), and category roll-ups forged to all-pass, which made
+  `gate` say PASS on a run that failed all 26 scenarios while only
+  `rescore` saw it. Also closes the marker split R42 brought ("1" and 1.0
+  validated, `rescore` refused). No schema change, no format bump, no new
+  bundle file.
 - **Refs decide a rescore by the bundle's era; `state_based` cites the
   terminal** (2026-11-09; R42 slice 1, `8f4dfb2`, green on CI and
   Package). A judged `state_based` failure cites the run's
