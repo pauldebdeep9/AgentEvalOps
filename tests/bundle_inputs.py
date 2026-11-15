@@ -11,6 +11,10 @@ plan, and with a declared one its selection.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+
 from agentevalops.catalogue import load_catalogue
 from agentevalops.core.schemas import (
     EndStateRecord,
@@ -102,3 +106,69 @@ def runner_fields(
     for a test that is not about them: a hand-built bundle stands in for
     a mock run that played no script."""
     return {"runner_id": runner_id, "mock_trajectory": mock_trajectory}
+
+
+def categories_of(bundle: Path) -> dict[str, str]:
+    """Each scenario's category as the bundle's controls.json records it."""
+    controls = json.loads((bundle / "controls.json").read_text("utf-8"))
+    return {
+        task: entry["category"]
+        for task, entry in controls["scenarios"].items()
+        if isinstance(entry.get("category"), str)
+    }
+
+
+def follow_rows(
+    summary: dict[str, Any],
+    categories: dict[str, str] | None = None,
+    *,
+    verdicts: bool = True,
+) -> None:
+    """Remake *summary*'s copies of its task runs' verdicts, in place, with
+    the orchestrator's own rules: each run's verdict from its evaluators'
+    results (``verdict``; kept as recorded when *verdicts* is False), then
+    the counts, causes and pass^k (``tally``, ``aggregate``), and with
+    *categories* the roll-ups by category, each keeping its recorded
+    interval. What a careful forger must do since R43 holds the copies to
+    the rows."""
+    from dataclasses import replace
+
+    from agentevalops.bundles.serializers import from_jsonable, to_jsonable
+    from agentevalops.core.schemas import RunSummary
+    from agentevalops.orchestration.verdicts import aggregate, tally, verdict
+
+    typed = from_jsonable(RunSummary, summary)
+    if verdicts:
+        for doc, run in zip(summary["task_results"], typed.task_results, strict=True):
+            if run.evaluations:
+                doc["evaluation"] = to_jsonable(verdict(run.evaluations))
+        typed = from_jsonable(RunSummary, summary)
+    remade = replace(
+        typed,
+        task_results=[],
+        passed_tasks=0,
+        failed_tasks=0,
+        not_evaluated_tasks=0,
+        not_evaluated_by_cause={},
+        pass_k=[],
+        pass_k_by_category=[],
+    )
+    for run in typed.task_results:
+        tally(remade, run)
+    aggregate(remade, categories or {}, typed.trace_event_count, 0, None)
+    for name in (
+        "passed_tasks",
+        "failed_tasks",
+        "not_evaluated_tasks",
+        "not_evaluated_by_cause",
+        "pass_k",
+    ):
+        summary[name] = to_jsonable(getattr(remade, name))
+    if categories is not None:
+        intervals = {r.category: r.interval for r in typed.pass_k_by_category}
+        summary["pass_k_by_category"] = to_jsonable(
+            [
+                replace(r, interval=intervals.get(r.category))
+                for r in remade.pass_k_by_category
+            ]
+        )

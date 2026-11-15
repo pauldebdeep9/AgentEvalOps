@@ -8,12 +8,20 @@ added to a schema is loaded as soon as it is written, and a key the
 dataclass does not know is an error rather than silently dropped. The named
 loaders below cover what ``rescore`` reads back. Standard library only; no
 Pydantic or attrs.
+
+One reading (ROADMAP R43): ``parse_json`` is the only parser for a bundle's
+records, and these loaders the only way to type them -- a drift guard
+(``tests/test_one_reading.py``) pins that no module outside ``bundles/``
+parses a record file itself. A key repeated within one JSON object is an
+error, not the last copy silently kept, and a bool is not a number: two
+readers can no longer read one bundle two ways.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import types
 import typing
 from datetime import datetime
@@ -21,11 +29,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, TypeVar
 
+from agentevalops.bundles.constants import REFS_DECIDE_FROM
 from agentevalops.core.schemas import (
     AgentOutput,
     EndStateRecord,
     EvaluationResult,
     PassRateInterval,
+    Ref,
+    ResultBundleMetadata,
     RunConfig,
     ToolCallRecord,
     TraceEvent,
@@ -72,6 +83,29 @@ def to_jsonable(obj: Any) -> Any:
 
 class LoadError(ValueError):
     """A bundle's JSON does not fit the dataclass it is loaded into."""
+
+
+def parse_json(text: str | bytes, where: str) -> Any:
+    """*text* parsed as JSON -- the one parser for a bundle's records (R43).
+    A key repeated within one object is a ``LoadError`` naming it: Python's
+    parser keeps the last copy, another reader may keep the first, and a
+    bundle must read one way. Malformed JSON raises ``json.JSONDecodeError``
+    as before."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        seen: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in seen:
+                raise LoadError(f"{where}: key {key!r} appears twice in one object")
+            seen[key] = value
+        return seen
+
+    return json.loads(text, object_pairs_hook=unique)
+
+
+def read_json_file(path: Path) -> Any:
+    """The JSON file at *path*, through ``parse_json``."""
+    return parse_json(path.read_text(encoding="utf-8"), path.name)
 
 
 @functools.cache
@@ -126,6 +160,10 @@ def _load(tp: Any, value: Any, where: str) -> Any:
         return from_jsonable(tp, value, where=where)
     if tp is float and isinstance(value, int) and not isinstance(value, bool):
         return float(value)
+    # R43: JSON's true and false are not numbers, though Python's bool is an
+    # int -- a ref index of true would otherwise compare equal to 1.
+    if tp is int and isinstance(value, bool):
+        raise LoadError(f"{where}: expected int, got {value!r}")
     if isinstance(tp, type) and not isinstance(value, tp):
         raise LoadError(f"{where}: expected {tp.__name__}, got {value!r}")
     return value
@@ -196,6 +234,43 @@ def load_evaluation(data: Any) -> tuple[str, int, EvaluationResult]:
     result = {k: v for k, v in data.items() if k not in EVALUATION_RUN_KEYS}
     return (
         str(data.get("task_id")),
-        int(data.get("repetition", 0)),
+        _load(int, data.get("repetition", 0), "evaluations.json.repetition"),
         from_jsonable(EvaluationResult, result, where="evaluations.json"),
     )
+
+
+#: A control verdict's counts (``plans.coverage``): whole numbers, never bools.
+CONTROL_VERDICT_COUNTS: tuple[str, ...] = ("k", "passed", "failed", "not_evaluated")
+
+
+def load_control_verdict(data: Any, where: str) -> None:
+    """Type-check one verdict of a ``controls.json`` control (R43): its
+    counts are integers, its refs load as ``Ref``, and its end-state
+    pointers carry integer repetitions and indexes. Raises ``LoadError``."""
+    if not isinstance(data, dict):
+        raise LoadError(f"{where}: expected an object, got {data!r}")
+    for name in CONTROL_VERDICT_COUNTS:
+        if name in data:
+            _load(int, data[name], f"{where}.{name}")
+    for n, ref in enumerate(data.get("refs") or ()):
+        from_jsonable(Ref, ref, where=f"{where}.refs[{n}]")
+    for n, pointer in enumerate(data.get("end_states") or ()):
+        if not isinstance(pointer, dict):
+            raise LoadError(f"{where}.end_states[{n}]: expected an object")
+        for name in ("repetition", "index"):
+            _load(int, pointer.get(name), f"{where}.end_states[{n}].{name}")
+
+
+def load_metadata(data: Any) -> ResultBundleMetadata:
+    """``metadata.json``. Its ``refs_version``, when recorded, is a JSON
+    integer from ``REFS_DECIDE_FROM`` (R43): the one rule both
+    ``validate-bundle`` and ``rescore`` ask, so they cannot disagree on a
+    marker of "1", 1.0, true, 0 or -1."""
+    metadata = from_jsonable(ResultBundleMetadata, data, where="metadata.json")
+    marker = metadata.refs_version
+    if marker is not None and marker < REFS_DECIDE_FROM:
+        raise LoadError(
+            f"metadata.json.refs_version: a whole number from {REFS_DECIDE_FROM}, "
+            f"got {marker!r}"
+        )
+    return metadata

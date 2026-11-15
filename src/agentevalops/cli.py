@@ -390,11 +390,11 @@ def _build_runner(loaded: LoadedRunConfig, benchmark: Any = None) -> Any:
 
 def _bundle_run_id(bundle: Path) -> str | None:
     """Return the run_id recorded in a bundle's metadata.json, or None."""
-    import json
+    from agentevalops.bundles.serializers import read_json_file
 
     try:
-        data = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = read_json_file(bundle / "metadata.json")
+    except (OSError, ValueError):
         return None
     run_id = data.get("run_id") if isinstance(data, dict) else None
     return str(run_id) if run_id is not None else None
@@ -689,13 +689,25 @@ def triage(
     findings are shown. The verdicts go to <bundle>.triage.jsonl beside the
     bundle, which is never written. --summarize counts them: the reviewer's
     verdict against the harness's first. No model is called. Exit 2 when the
-    bundle or its sidecar cannot be read."""
+    bundle does not validate, or it or its sidecar cannot be read."""
+    from agentevalops.bundles.validator import validate_bundle as _validate
     from agentevalops.core.errors import AgentEvalOpsError
     from agentevalops.triage.store import load_annotations, sidecar_path
     from agentevalops.triage.summary import render_summary
     from agentevalops.triage.summary import summarize as summarize_triage
     from agentevalops.triage.walker import load_task_info, load_view, walk
 
+    # R43: a bundle validate-bundle refuses is read by no command.
+    validation = _validate(bundle)
+    if not validation.valid:
+        for error in validation.errors:
+            typer.echo(f"  ! {error}", err=True)
+        typer.echo(
+            f"Cannot triage {bundle}: the bundle does not validate "
+            f"({len(validation.errors)} error(s))",
+            err=True,
+        )
+        raise typer.Exit(code=2)
     try:
         view = load_view(
             bundle,
@@ -796,10 +808,10 @@ def gate(
     With --require-signature, a bundle whose signature does not verify
     against --allowed-signers cannot be judged either (docs/adr/0008 V2).
     """
-    import json
-
     from agentevalops.bundles.constants import TEST_PLAN_FILENAME
+    from agentevalops.bundles.reader import BundleReader
     from agentevalops.bundles.validator import validate_bundle as _validate
+    from agentevalops.core.errors import AgentEvalOpsError
     from agentevalops.plans.gate import (
         EXIT_CANNOT_JUDGE,
         EXIT_FAIL,
@@ -821,26 +833,19 @@ def gate(
         for error in validation.errors:
             typer.echo(f"  ! {error}", err=True)
         cannot(f"the bundle does not validate ({len(validation.errors)} error(s))")
+    # R43: the bundle as every reader reads it -- the one parser, after
+    # validation -- never the files parsed here a second way.
     try:
-        metadata = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
-        summary = json.loads((bundle / "summary.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        loaded = BundleReader(bundle, strict=False).read()
+    except AgentEvalOpsError as exc:
         cannot(f"cannot read the bundle: {exc}")
-    plan_path = bundle / TEST_PLAN_FILENAME
-    registered = (
-        metadata.get("test_plan_sha256") if isinstance(metadata, dict) else None
-    )
-    if not isinstance(registered, str) or not plan_path.exists():
+    metadata, summary, plan = loaded.metadata, loaded.summary, loaded.test_plan
+    registered = metadata.get("test_plan_sha256")
+    if not isinstance(registered, str) or plan is None:
         cannot(
             f"no registered plan: the bundle has no {TEST_PLAN_FILENAME} whose "
             "sha256 metadata.json records (docs/adr/0005 D6)"
         )
-    try:
-        plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        cannot(f"cannot read {TEST_PLAN_FILENAME}: {exc}")
-    if not isinstance(plan, dict) or not isinstance(summary, dict):
-        cannot("the plan and the summary must be JSON objects")
     try:
         result = judge(plan, summary)
     except GateError as exc:

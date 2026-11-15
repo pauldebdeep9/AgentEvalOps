@@ -30,6 +30,7 @@ from agentevalops.bundles.constants import (
     peek_declared_format_version,
     required_files_for_version,
 )
+from agentevalops.bundles.serializers import LoadError, parse_json
 from agentevalops.core.errors import BundleError
 
 # Backward-compat alias used by tests that imported BUNDLE_FILES from writer.
@@ -221,7 +222,9 @@ class BundleReader:
                 f"Cannot read '{filename}': {exc}"
             ) from exc
         try:
-            return json.loads(text)
+            return parse_json(text, filename)
+        except LoadError as exc:
+            raise BundleError(str(exc)) from exc
         except json.JSONDecodeError as exc:
             raise BundleError(
                 f"Invalid JSON in '{filename}': {exc}"
@@ -275,7 +278,9 @@ class BundleReader:
             if not stripped:
                 continue
             try:
-                obj = json.loads(stripped)
+                obj = parse_json(stripped, f"{filename} line {lineno}")
+            except LoadError as exc:
+                raise BundleError(str(exc)) from exc
             except json.JSONDecodeError as exc:
                 raise BundleError(
                     f"Invalid JSON on line {lineno} of '{filename}': {exc}"

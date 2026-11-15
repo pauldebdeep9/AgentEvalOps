@@ -15,22 +15,50 @@ of one CLI command.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
 from agentevalops.bundles.constants import format_tuple
 from agentevalops.bundles.reader import LoadedBundle
-from agentevalops.bundles.serializers import LoadError, load_trace_event, to_jsonable
-from agentevalops.core.schemas import BUDGET_STOP, RunLimits
+from agentevalops.bundles.serializers import (
+    LoadError,
+    from_jsonable,
+    load_trace_event,
+    to_jsonable,
+)
+from agentevalops.core.schemas import (
+    BUDGET_STOP,
+    EvaluationResult,
+    RunLimits,
+    RunSummary,
+)
 from agentevalops.orchestration.verdicts import (
+    aggregate,
     is_carried,
     output_from_terminal,
+    tally,
     terminal_of,
+    verdict,
 )
 
 #: The first format whose traces carry one ``evaluator.score`` event per
 #: evaluation result (docs/adr/0007 D3).
 _SCORE_EVENTS_FROM = (0, 6)
+
+#: The first format whose task runs carry one result per evaluator, which
+#: the orchestrator's ``verdict`` makes the run's verdict from (docs/adr/0006
+#: D13) -- where R43's verdict cross-check starts.
+_VERDICT_RULE_FROM = (0, 5)
+
+#: The summary's copies of the task runs' verdicts: what ``tally`` and
+#: ``aggregate`` make from them (R43).
+_TALLIED = (
+    "passed_tasks",
+    "failed_tasks",
+    "not_evaluated_tasks",
+    "not_evaluated_by_cause",
+)
 
 
 #: The fields every record of an evaluation result carries -- its entry in
@@ -119,6 +147,117 @@ def _three_records(bundle: LoadedBundle) -> list[str]:
                         + ", ".join(f"{v!r} in {name}" for name, v in values.items())
                     )
     return errors
+
+
+def _shown(value: Any) -> str:
+    return json.dumps(to_jsonable(value), ensure_ascii=False)
+
+
+def _differences(recorded: EvaluationResult, follows: EvaluationResult) -> str:
+    """Each field of *recorded* that is not *follows*'s: a scalar with both
+    values, a list by name."""
+    parts = []
+    for f in dataclasses.fields(EvaluationResult):
+        was, now = getattr(recorded, f.name), getattr(follows, f.name)
+        if was == now:
+            continue
+        if isinstance(was, (list, dict)) or isinstance(now, (list, dict)):
+            parts.append(f"{f.name} differ")
+        else:
+            parts.append(f"{f.name} recorded {_shown(was)}, follows {_shown(now)}")
+    return "; ".join(parts)
+
+
+def _verdicts_follow(bundle: LoadedBundle) -> list[str]:
+    """R43 (the R42 review's finding 9): each task run's verdict in
+    summary.json follows from its evaluators' results by the orchestrator's
+    own rule (``verdict``), and the summary's counts, causes and pass^k from
+    those verdicts by its own ``tally`` and ``aggregate`` -- one home for
+    each rule, imported, never a second copy here. Triage's disagreement
+    table reads the verdict; C1 holds the results to evaluations.json and
+    the trace, so a verdict edited alone, or with its counts, is named. A
+    summary that does not load is the typed check's finding, not this
+    one's."""
+    try:
+        summary = from_jsonable(RunSummary, bundle.summary, where="summary.json")
+    except (LoadError, ValueError, TypeError):
+        return []
+    errors: list[str] = []
+    for result in summary.task_results:
+        if not result.evaluations:
+            continue
+        follows = verdict(result.evaluations)
+        if result.evaluation != follows:
+            errors.append(
+                f"summary.json: task run {result.task_id}/{result.repetition}'s "
+                "verdict does not follow from its evaluators' results: "
+                + _differences(result.evaluation, follows)
+            )
+    remade = dataclasses.replace(
+        summary,
+        task_results=[],
+        passed_tasks=0,
+        failed_tasks=0,
+        not_evaluated_tasks=0,
+        not_evaluated_by_cause={},
+        total_cost_usd=0.0,
+        total_tokens=0,
+        pass_k=[],
+        pass_k_by_category=[],
+    )
+    for result in summary.task_results:
+        tally(remade, result)
+    # The categories controls.json records for each scenario (0.6), so the
+    # roll-ups the gate reads are remade too; their bootstrap intervals,
+    # which the gate does not read, are rescore's to remake.
+    categories = _categories(bundle)
+    aggregate(remade, categories or {}, summary.trace_event_count, 0, None)
+    tail = " -- it does not follow from the task runs' verdicts"
+    for name in _TALLIED:
+        was, now = getattr(summary, name), getattr(remade, name)
+        if was != now:
+            errors.append(
+                f"summary.json: {name} recorded {_shown(was)}, follows {_shown(now)}"
+                + tail
+            )
+    follows_k = {r.task_id: r for r in remade.pass_k}
+    recorded_k = {r.task_id: r for r in summary.pass_k}
+    for task in sorted(set(follows_k) | set(recorded_k)):
+        was_k, now_k = recorded_k.get(task), follows_k.get(task)
+        if was_k != now_k:
+            errors.append(
+                f"summary.json: pass_k of {task} recorded {_shown(was_k)}, "
+                f"follows {_shown(now_k)}" + tail
+            )
+    if categories is not None:
+        follows_c = {r.category: r for r in remade.pass_k_by_category}
+        recorded_c = {
+            r.category: dataclasses.replace(r, interval=None)
+            for r in summary.pass_k_by_category
+        }
+        for category in sorted(set(follows_c) | set(recorded_c)):
+            was_c, now_c = recorded_c.get(category), follows_c.get(category)
+            if was_c != now_c:
+                errors.append(
+                    f"summary.json: pass_k_by_category of {category} recorded "
+                    f"{_shown(was_c)}, follows {_shown(now_c)}" + tail
+                )
+    return errors
+
+
+def _categories(bundle: LoadedBundle) -> dict[str, str] | None:
+    """Each scenario's category as controls.json records it, or None when
+    the bundle has no controls.json (before 0.6)."""
+    if bundle.controls is None:
+        return None
+    scenarios = bundle.controls.get("scenarios")
+    if not isinstance(scenarios, dict):
+        return {}
+    return {
+        str(task): entry["category"]
+        for task, entry in scenarios.items()
+        if isinstance(entry, dict) and isinstance(entry.get("category"), str)
+    }
 
 
 def _run_of(item: dict[str, Any]) -> Run:
@@ -415,6 +554,9 @@ class LocalReplayVerifier:
                     f"evaluator.score event count mismatch: {scores} in "
                     f"traces.jsonl, {eval_count} entries in evaluations.json"
                 )
+
+        if version is not None and version >= _VERDICT_RULE_FROM:
+            errors.extend(_verdicts_follow(self._bundle))
 
         meta_task_count = self._bundle.metadata.get("task_count")
         if isinstance(meta_task_count, int) and meta_task_count != evaluated_runs:

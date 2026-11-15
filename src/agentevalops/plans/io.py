@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agentevalops.bundles.constants import TEST_PLAN_FILENAME
+from agentevalops.bundles.serializers import read_json_file
 from agentevalops.core.schemas import (
     BusinessMetric,
     DeclaredTool,
@@ -140,7 +141,7 @@ def read_plan(directory: Path) -> dict[str, Any] | None:
     path = directory / TEST_PLAN_FILENAME
     if not path.exists():
         return None
-    loaded = json.loads(path.read_text(encoding="utf-8"))
+    loaded = read_json_file(path)
     if not isinstance(loaded, dict):
         raise ValueError(f"{TEST_PLAN_FILENAME} must be a JSON object")
     return loaded

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bundle_inputs import categories_of, follow_rows
 from reference_bundles import ReferenceBundles
 
 from agentevalops.bundles.manifest import write_manifest
@@ -54,6 +55,9 @@ def _flip_summary(bundle: Path) -> None:
     ]
     (entry,) = [e for e in run["evaluations"] if e["evaluator_id"] == EVALUATOR]
     entry["passed"] = not entry["passed"]
+    # Since R43 the run's verdict, the counts and pass^k are held to the
+    # rows: a careful forger remakes them too.
+    follow_rows(summary, categories_of(bundle))
     path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
 

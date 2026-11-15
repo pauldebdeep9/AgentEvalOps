@@ -40,6 +40,7 @@ from agentevalops.core.schemas import (
     Verdict,
 )
 from agentevalops.core.types import BACKEND_LOCAL, AgentId, RunId, TaskId
+from agentevalops.scorers.pass_k import pass_k_results
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -102,7 +103,9 @@ def _make_bundle(
         event_count=len(events),
     )
     summary = RunSummary(
-        run_id=run_id, task_results=[task_result], policy_verdict=policy_verdict,
+        run_id=run_id, task_results=[task_result],
+        # What any 0.5+ writer records (R43 holds it to the verdicts).
+        pass_k=pass_k_results([task_result]), policy_verdict=policy_verdict,
         total_tasks=1, passed_tasks=1, total_cost_usd=0.0, total_tokens=5,
         trace_event_count=len(events),
     )

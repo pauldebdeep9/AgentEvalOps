@@ -526,7 +526,9 @@ def _policy_verdict(doc: dict[str, Any]) -> None:
 
 
 def _summary_pass_k(doc: dict[str, Any]) -> None:
-    doc["pass_k"][0]["passed"], doc["pass_k"][0]["failed"] = 0, 1
+    # A roll-up's bootstrap interval: R43's validation holds every count to
+    # the verdicts, and leaves the interval, which only rescore remakes.
+    doc["pass_k_by_category"][0]["interval"]["low"] += 0.01
 
 
 @pytest.mark.parametrize(
@@ -543,7 +545,11 @@ def _summary_pass_k(doc: dict[str, Any]) -> None:
             "  ! control mgf-agentic:1.1.3: present recorded false, rescored true",
         ),
         ("policy.json", _policy_verdict, "  ! policy: verdict recorded "),
-        ("summary.json", _summary_pass_k, "  ! summary: pass_k recorded "),
+        (
+            "summary.json",
+            _summary_pass_k,
+            "  ! summary: pass_k_by_category recorded ",
+        ),
     ],
 )
 def test_each_result_r3_names_decides_on_its_own(
@@ -753,7 +759,13 @@ def test_an_error_after_validation_is_cannot_rescore(
     else:
         path.write_bytes(path.read_bytes() + b"\xff")
     write_manifest(bundle)
-    assert validate_bundle(bundle).errors == []
+    errors = validate_bundle(bundle).errors
+    if edit == "created_at":
+        # R43: validation loads metadata.json as rescore does, so it refuses
+        # what rescore could not read -- one answer, and still no traceback.
+        assert any(e.startswith("metadata.json") for e in errors), errors
+    else:
+        assert errors == []
     report = tmp_path / "result.json"
     result = _rescore(bundle, "--json", str(report))
     assert result.exit_code == 2, result.output

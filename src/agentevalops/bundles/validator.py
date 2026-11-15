@@ -41,6 +41,7 @@ from typing import Any
 
 from agentevalops.bundles.constants import (
     BUNDLE_FORMAT_VERSION,
+    CONTROLS_FILENAME,
     END_STATES_FILENAME,
     LEGACY_BUNDLE_FORMAT_VERSIONS,
     MANIFEST_FILENAME,
@@ -55,9 +56,26 @@ from agentevalops.bundles.constants import (
 )
 from agentevalops.bundles.provenance import package_sha256
 from agentevalops.bundles.reader import BundleReader, LoadedBundle
+from agentevalops.bundles.serializers import (
+    LoadError,
+    from_jsonable,
+    load_control_verdict,
+    load_evaluation,
+    load_metadata,
+    load_run_config,
+    parse_json,
+)
 from agentevalops.bundles.signing import Signer, SigningError, verify_manifest
 from agentevalops.bundles.writer import _GIT_SHA_UNAVAILABLE, _capture_git_provenance
 from agentevalops.core.errors import BundleError
+from agentevalops.core.schemas import (
+    EndStateRecord,
+    PolicyVerdict,
+    Ref,
+    RunSummary,
+    ToolCallRecord,
+    TraceEvent,
+)
 from agentevalops.replay.local import LocalReplayVerifier
 
 #: The running package's hash, for the 0.6 drift warning. Module-level so
@@ -189,6 +207,193 @@ class BundleValidationResult:
     refs_era: str | None = None
 
 
+def _typed(loaded: LoadedBundle, *, trace_events: bool) -> list[str]:
+    """R43: every record, loaded by the typed loaders every reader uses --
+    so a value one reader would refuse (a bool where a number is read, a
+    ``refs_version`` of "1" or 0) fails validation instead of reading two
+    ways. Trace events are typed from format 0.6 (*trace_events*): an older
+    trace may name a kind the enum has since dropped, and only rescore,
+    which needs 0.6, types them; the refs in every bundle's score events
+    are typed regardless."""
+    errors: list[str] = []
+
+    def attempt(where: str, load: Any) -> None:
+        try:
+            load()
+        except LoadError as exc:
+            errors.append(str(exc))
+        except (ValueError, TypeError) as exc:
+            errors.append(f"{where}: {exc}")
+
+    attempt("metadata.json", lambda: load_metadata(loaded.metadata))
+    if "run_config" in loaded.config:
+        attempt(
+            "config.json", lambda: load_run_config(loaded.config["run_config"])
+        )
+    attempt(
+        "summary.json",
+        lambda: from_jsonable(RunSummary, loaded.summary, where="summary.json"),
+    )
+    for n, row in enumerate(loaded.evaluations):
+        attempt(f"evaluations.json[{n}]", lambda row=row: load_evaluation(row))
+    if loaded.policy is not None:
+        attempt(
+            "policy.json",
+            lambda: from_jsonable(PolicyVerdict, loaded.policy, where="policy.json"),
+        )
+    streams: list[tuple[str, list[dict[str, Any]], type]] = [
+        ("tool_calls.jsonl", loaded.tool_calls, ToolCallRecord),
+        ("end_states.jsonl", loaded.end_states, EndStateRecord),
+    ]
+    if trace_events:
+        streams.insert(0, ("traces.jsonl", loaded.traces, TraceEvent))
+    for name, rows, cls in streams:
+        for n, row in enumerate(rows):
+            where = f"{name}[{n}]"
+            attempt(where, lambda row=row, cls=cls, where=where: from_jsonable(
+                cls, row, where=where
+            ))
+    # The third copy of each result's refs rides in an untyped payload.
+    for n, event in enumerate(loaded.traces):
+        payload = event.get("payload")
+        if event.get("kind") == "evaluator.score" and isinstance(payload, dict):
+            for m, ref in enumerate(payload.get("refs") or ()):
+                where = f"traces.jsonl[{n}].payload.refs[{m}]"
+                attempt(where, lambda ref=ref, where=where: from_jsonable(
+                    Ref, ref, where=where
+                ))
+    for i, control in enumerate((loaded.controls or {}).get("controls") or ()):
+        if not isinstance(control, dict):
+            continue
+        for j, verdict in enumerate(control.get("verdicts") or ()):
+            where = f"controls.json.controls[{i}].verdicts[{j}]"
+            attempt(where, lambda v=verdict, where=where: load_control_verdict(
+                v, where
+            ))
+    return errors
+
+
+def _record_lines(path: Path) -> list[int]:
+    """The line numbers of *path*'s non-empty lines -- what the reader
+    loads, in order."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [n for n, line in enumerate(text.splitlines(), start=1) if line.strip()]
+
+
+def _run(row: dict[str, Any]) -> str:
+    return f"{row.get('task_id')}/{row.get('repetition', 0)}"
+
+
+def _twice(
+    file: str, rows: list[Any], key: Any, subject: Any, positions: Any
+) -> list[str]:
+    """One error per key two of *rows* share, naming the file, the key and
+    both positions (R43): ``{file}: {subject(row)}, at {positions(first,
+    second)}``, the subject saying what appears twice. *key* returns None
+    for a row it does not key."""
+    errors: list[str] = []
+    first: dict[Any, int] = {}
+    for n, row in enumerate(rows):
+        if not isinstance(row, dict) or (k := key(row)) is None:
+            continue
+        if k in first:
+            errors.append(
+                f"{file}: {subject(row)}, at {positions(first[k], n)}"
+            )
+        else:
+            first[k] = n
+    return errors
+
+
+def _indexed(prefix: str) -> Any:
+    return lambda a, b: f"{prefix}[{a}] and {prefix}[{b}]"
+
+
+def _duplicates(loaded: LoadedBundle, bundle_path: Path) -> list[str]:
+    """R43: a key two records share is an error -- controls by id, task
+    results by run, per-evaluator rows by run and evaluator id, end states
+    by run, tool calls and trace steps by run and index. A reader that keys
+    by it (rescore, the evidence report) keeps one copy and drops the
+    other. No era gate: no honest writer of any era wrote a duplicate. A
+    trace event that names no task run (a legacy bundle's) is not keyed."""
+    errors = _twice(
+        "controls.json",
+        (loaded.controls or {}).get("controls") or [],
+        lambda c: c.get("id"),
+        lambda c: f"control id {c.get('id')!r} appears twice",
+        _indexed("controls"),
+    )
+    results = loaded.summary.get("task_results") or []
+    errors += _twice(
+        "summary.json",
+        results,
+        lambda r: (r.get("task_id"), r.get("repetition", 0)),
+        lambda r: f"task run {_run(r)} appears twice",
+        _indexed("task_results"),
+    )
+    for i, result in enumerate(results):
+        if isinstance(result, dict):
+            errors += _twice(
+                "summary.json",
+                result.get("evaluations") or [],
+                lambda e: e.get("evaluator_id"),
+                lambda e, r=result: (
+                    f"evaluator {e.get('evaluator_id')!r} appears twice for task "
+                    f"run {_run(r)}"
+                ),
+                _indexed(f"task_results[{i}].evaluations"),
+            )
+    errors += _twice(
+        "evaluations.json",
+        loaded.evaluations,
+        lambda e: (e.get("task_id"), e.get("repetition", 0), e.get("evaluator_id")),
+        lambda e: (
+            f"evaluator {e.get('evaluator_id')!r} appears twice for task run "
+            f"{_run(e)}"
+        ),
+        _indexed(""),
+    )
+    for name, rows, key, subject in (
+        (
+            END_STATES_FILENAME,
+            loaded.end_states,
+            lambda r: (r.get("task_id"), r.get("repetition", 0)),
+            lambda r: f"end state of task run {_run(r)} appears twice",
+        ),
+        (
+            TOOL_CALLS_FILENAME,
+            loaded.tool_calls,
+            lambda r: (r.get("task_id"), r.get("repetition", 0), r.get("index")),
+            lambda r: (
+                f"tool call {r.get('index')} of task run {_run(r)} appears twice"
+            ),
+        ),
+        (
+            "traces.jsonl",
+            loaded.traces,
+            lambda r: None
+            if r.get("task_id") is None
+            else (r.get("task_id"), r.get("repetition", 0), r.get("step_index")),
+            lambda r: (
+                f"trace step {r.get('step_index')} of task run {_run(r)} "
+                "appears twice"
+            ),
+        ),
+    ):
+        lines = _record_lines(bundle_path / name)
+
+        def at(a: int, b: int, lines: list[int] = lines) -> str:
+            if b < len(lines):
+                return f"lines {lines[a]} and {lines[b]}"
+            return f"[{a}] and [{b}]"
+
+        errors += _twice(name, rows, key, subject, at)
+    return errors
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -275,8 +480,8 @@ def validate_bundle(
 
     try:
         manifest_text = manifest_path.read_text(encoding="utf-8")
-        manifest: object = json.loads(manifest_text)
-    except (OSError, json.JSONDecodeError) as exc:
+        manifest: object = parse_json(manifest_text, MANIFEST_FILENAME)
+    except (OSError, ValueError) as exc:
         errors.append(f"Cannot parse {MANIFEST_FILENAME}: {exc}")
         return BundleValidationResult(
             valid=False,
@@ -370,13 +575,19 @@ def validate_bundle(
     # ------------------------------------------------------------------ #
     # 8. JSON files parse
     # ------------------------------------------------------------------ #
+    # Every JSON file the bundle holds, through the one parser (R43): a key
+    # repeated within one object is named, not silently kept twice.
     json_files = [
-        f for f in required_files if f.endswith(".json") and (bundle_path / f).exists()
+        f
+        for f in dict.fromkeys([*required_files, CONTROLS_FILENAME, TEST_PLAN_FILENAME])
+        if f.endswith(".json") and (bundle_path / f).exists()
     ]
     for filename in json_files:
         path = bundle_path / filename
         try:
-            json.loads(path.read_text(encoding="utf-8"))
+            parse_json(path.read_text(encoding="utf-8"), filename)
+        except LoadError as exc:
+            errors.append(str(exc))
         except (json.JSONDecodeError, OSError) as exc:
             errors.append(f"Cannot parse '{filename}': {exc}")
 
@@ -393,13 +604,15 @@ def validate_bundle(
                 if not stripped:
                     continue
                 try:
-                    obj = json.loads(stripped)
+                    obj = parse_json(stripped, f"traces.jsonl line {lineno}")
                     if not isinstance(obj, dict):
                         errors.append(
                             f"traces.jsonl line {lineno}: expected a JSON object"
                         )
                     else:
                         trace_line_count += 1
+                except LoadError as exc:
+                    errors.append(str(exc))
                 except json.JSONDecodeError as exc:
                     errors.append(f"traces.jsonl line {lineno}: invalid JSON: {exc}")
         except OSError as exc:
@@ -423,8 +636,12 @@ def validate_bundle(
             if not raw_line.strip():
                 continue
             try:
-                if not isinstance(json.loads(raw_line), dict):
+                if not isinstance(
+                    parse_json(raw_line, f"{stream} line {lineno}"), dict
+                ):
                     errors.append(f"{stream} line {lineno}: expected a JSON object")
+            except LoadError as exc:
+                errors.append(str(exc))
             except json.JSONDecodeError as exc:
                 errors.append(f"{stream} line {lineno}: invalid JSON: {exc}")
 
@@ -434,7 +651,9 @@ def validate_bundle(
     summary_path = bundle_path / "summary.json"
     if summary_path.exists():
         try:
-            summary_obj = json.loads(summary_path.read_text(encoding="utf-8"))
+            summary_obj = parse_json(
+                summary_path.read_text(encoding="utf-8"), "summary.json"
+            )
             if isinstance(summary_obj, dict):
                 tec = summary_obj.get("trace_event_count")
                 if isinstance(tec, int) and tec != trace_line_count:
@@ -443,7 +662,7 @@ def validate_bundle(
                         f"summary.json says {tec}, "
                         f"traces.jsonl has {trace_line_count} lines"
                     )
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass  # already caught by check 8
 
     # ------------------------------------------------------------------ #
@@ -454,26 +673,32 @@ def validate_bundle(
     evaluations_path = bundle_path / "evaluations.json"
     if evaluations_path.exists():
         try:
-            ev_obj = json.loads(evaluations_path.read_text(encoding="utf-8"))
+            ev_obj = parse_json(
+                evaluations_path.read_text(encoding="utf-8"), "evaluations.json"
+            )
             if isinstance(ev_obj, list):
                 evaluation_count = len(ev_obj)
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass  # already caught by check 8
 
     policy_path = bundle_path / "policy.json"
     if policy_path.exists():
         try:
-            policy_obj = json.loads(policy_path.read_text(encoding="utf-8"))
+            policy_obj = parse_json(
+                policy_path.read_text(encoding="utf-8"), "policy.json"
+            )
             if isinstance(policy_obj, dict):
                 verdict = policy_obj.get("verdict")
                 policy_verdict = verdict if isinstance(verdict, str) else None
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass  # already caught by check 8
 
     metadata_path = bundle_path / "metadata.json"
     if metadata_path.exists():
         try:
-            meta_obj = json.loads(metadata_path.read_text(encoding="utf-8"))
+            meta_obj = parse_json(
+                metadata_path.read_text(encoding="utf-8"), "metadata.json"
+            )
             if isinstance(meta_obj, dict):
                 rid = meta_obj.get("run_id")
                 run_id = rid if isinstance(rid, str) else None
@@ -486,7 +711,7 @@ def validate_bundle(
                 pkg = meta_obj.get("package_sha256")
                 bundle_package_sha = pkg if isinstance(pkg, str) else None
                 refs_era = recorded_refs_era(meta_obj.get("refs_version"))[1]
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass  # already caught by check 8
 
     # ------------------------------------------------------------------ #
@@ -564,6 +789,17 @@ def validate_bundle(
         cross_errors, cross_warnings = LocalReplayVerifier(loaded).check()
         errors.extend(cross_errors)
         warnings.extend(cross_warnings)
+        # R43: one reading -- every record types as every reader types it,
+        # and no key is held twice.
+        declared_now = format_tuple(fmt_version) if fmt_version is not None else None
+        errors.extend(
+            _typed(
+                loaded,
+                trace_events=declared_now is not None
+                and declared_now >= PACKAGE_HASH_FROM,
+            )
+        )
+        errors.extend(_duplicates(loaded, bundle_path))
 
     # ------------------------------------------------------------------ #
     # 12b. Format 0.6: the evidence pack agrees with the plan and the

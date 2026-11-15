@@ -57,8 +57,10 @@ from agentevalops.bundles.serializers import (
     LoadError,
     from_jsonable,
     load_end_state,
+    load_metadata,
     load_tool_call,
     load_trace_event,
+    parse_json,
 )
 from agentevalops.bundles.validator import validate_bundle
 from agentevalops.bundles.writer import BundleStamp, render_bundle
@@ -246,9 +248,7 @@ def _rescore(bundle: Path) -> Rescore:
             f"the bundle records pack '{rebuilt.plan.pack_id}', but the installed "
             f"benchmark '{loaded.config.get('benchmark_id')}' has no pack"
         )
-    metadata = from_jsonable(
-        ResultBundleMetadata, loaded.metadata, where="metadata.json"
-    )
+    metadata = load_metadata(loaded.metadata)
     stamp = BundleStamp.recorded(
         metadata, (bundle / REPLAY_COMMAND_FILENAME).read_text("utf-8")
     )
@@ -519,7 +519,7 @@ def _compare_results(
     deciding: list[Difference] = []
     shown: list[Difference] = []
     recorded_runs = _by_run(loaded.evaluations)
-    derived_runs = _by_run(json.loads(files["evaluations.json"]))
+    derived_runs = _by_run(parse_json(files["evaluations.json"], "evaluations.json"))
     for key in sorted(set(recorded_runs) | set(derived_runs)):
         if key in carried:
             continue
@@ -548,14 +548,14 @@ def _compare_results(
                         now.get("refs"),
                     )
                 )
-    summary = json.loads(files["summary.json"])
+    summary = parse_json(files["summary.json"], "summary.json")
     deciding += [
         Difference("summary", name, loaded.summary.get(name), summary.get(name))
         for name in SUMMARY_FIELDS
         if loaded.summary.get(name) != summary.get(name)
     ]
     policy_was = loaded.policy or {}
-    policy_now = json.loads(files["policy.json"]) or {}
+    policy_now = parse_json(files["policy.json"], "policy.json") or {}
     deciding += [
         Difference("policy", name, policy_was.get(name), policy_now.get(name))
         for name in POLICY_FIELDS
@@ -568,7 +568,7 @@ def _compare_results(
     ]
     control_deciding, control_shown = _compare_controls(
         (loaded.controls or {}).get("controls") or [],
-        json.loads(files[CONTROLS_FILENAME])["controls"],
+        parse_json(files[CONTROLS_FILENAME], CONTROLS_FILENAME)["controls"],
         refs_deciding,
     )
     deciding += control_deciding
@@ -608,20 +608,15 @@ def refs_era(
     metadata: ResultBundleMetadata, provenance: Sequence[ProvenanceItem]
 ) -> tuple[bool, str]:
     """``refs_decide``, and the era line rescore prints: the marker's era,
-    or -- for a bundle whose marker is missing or unrecognised but which
-    the running code wrote, by R2's items all reading the same -- that
-    claim and why the refs decide anyway. The running code always writes
-    the marker, so that line marks a bundle someone edited."""
+    or -- for a bundle that records no marker but which the running code
+    wrote, by R2's items all reading the same -- that claim and why the
+    refs decide anyway. The running code always writes the marker, so that
+    line marks a bundle someone edited. Any marker recorded is a whole
+    number from 1: ``load_metadata`` refuses another (R43)."""
     marked, era = recorded_refs_era(metadata.refs_version)
     if marked or any(item.status == "differs" for item in provenance):
         return marked, era
-    marker = metadata.refs_version
-    claim = (
-        "no refs_version"
-        if marker is None
-        else f"unrecognised refs_version {marker!r}"
-    )
-    return True, f"deciding ({claim}, but the running code wrote this bundle)"
+    return True, "deciding (no refs_version, but the running code wrote this bundle)"
 
 
 def _compare_controls(
@@ -732,7 +727,7 @@ def _provenance(
         item(
             "catalogue files",
             (loaded.controls or {}).get("catalogue"),
-            json.loads(files[CONTROLS_FILENAME])["catalogue"],
+            parse_json(files[CONTROLS_FILENAME], CONTROLS_FILENAME)["catalogue"],
         )
     )
     # The configured kinds only: a result the run synthesised for a kind it

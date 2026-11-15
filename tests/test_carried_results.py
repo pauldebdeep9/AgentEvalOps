@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bundle_inputs import categories_of, follow_rows
 from reference_bundles import (
     CARRIED_SCENARIOS,
     DEFECT,
@@ -322,6 +323,7 @@ def _relabel_as_stopped(
                 event_count=result.event_count,
             )
     summary["trace_event_count"] = len(lines)
+    follow_rows(summary, categories_of(bundle))  # R43: every copy follows
     (bundle / "summary.json").write_text(json.dumps(summary, indent=2), "utf-8")
     entries = [
         e

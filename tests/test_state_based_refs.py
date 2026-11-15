@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bundle_inputs import categories_of, follow_rows
 from reference_bundles import ReferenceBundles
 from typer.testing import CliRunner
 
@@ -242,8 +243,10 @@ def _copy(reference_bundles: ReferenceBundles, tmp_path: Path) -> Path:
 
 def _edit_refs(bundle: Path, task: str, kind: str, change: Any) -> None:
     """Apply *change* to *task*'s *kind* evaluation refs in all three
-    records -- evaluations.json, the summary's evaluations and verdict,
-    and the evaluator.score event -- so the three still agree (C1)."""
+    records -- evaluations.json, the summary's evaluations and the
+    evaluator.score event -- so the three still agree (C1), and remake the
+    summary's copies of the verdicts from them with the orchestrator's own
+    rules, as a careful forger must since R43 holds them to the results."""
     evaluations = json.loads((bundle / "evaluations.json").read_text("utf-8"))
     for entry in evaluations:
         if entry["task_id"] == task and entry["evaluator_kind"] == kind:
@@ -255,6 +258,7 @@ def _edit_refs(bundle: Path, task: str, kind: str, change: Any) -> None:
             for entry in run["evaluations"]:
                 if entry["evaluator_kind"] == kind:
                     entry["refs"] = change(entry["refs"])
+    follow_rows(summary, categories_of(bundle))
     (bundle / "summary.json").write_text(json.dumps(summary, indent=2), "utf-8")
     lines = []
     for line in (bundle / "traces.jsonl").read_text("utf-8").splitlines():
@@ -577,23 +581,6 @@ def test_the_era_downgrade_under_other_code_is_a_visible_demotion(
             "evidence (pre-R42 bundle)",
         ),
         (
-            "zero",
-            "deciding (unrecognised refs_version 0, but the running code wrote "
-            "this bundle)",
-            "evidence (unrecognised refs_version 0)",
-        ),
-        (
-            "true",
-            "deciding (unrecognised refs_version True, but the running code "
-            "wrote this bundle)",
-            "evidence (unrecognised refs_version True)",
-        ),
-        (
-            "zero-other-code",
-            "evidence (unrecognised refs_version 0)",
-            "evidence (unrecognised refs_version 0)",
-        ),
-        (
             "two-other-code",
             "deciding (refs_version 2)",
             "deciding (refs_version 2)",
@@ -609,7 +596,9 @@ def test_both_commands_print_the_refs_era(
 ) -> None:
     """One era line in each command: rescore's says what decided, and why;
     validate-bundle's what the bundle records -- so a supposedly new bundle
-    claiming to be old reads as such. --json carries rescore's."""
+    claiming to be old reads as such. --json carries rescore's. A marker
+    that is not a whole number from 1 no longer validates (R43,
+    tests/test_one_reading.py)."""
     if bundle == "golden":
         path = Path(
             shutil.copytree(FIXTURES / "seed-narrow-known-bad-0.6", tmp_path / "old")
@@ -621,9 +610,6 @@ def test_both_commands_print_the_refs_era(
             **{
                 "fresh": {},
                 "unmarked": {"refs_version": None},
-                "zero": {"refs_version": 0},
-                "true": {"refs_version": True},
-                "zero-other-code": {"refs_version": 0, "package_sha256": OTHER_CODE},
                 "two-other-code": {"refs_version": 2, "package_sha256": OTHER_CODE},
             }[bundle],
         )
