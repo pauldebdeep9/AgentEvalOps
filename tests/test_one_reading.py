@@ -417,6 +417,21 @@ def _bool_in_a_control_ref(bundle: Path) -> str:
     raise AssertionError("no control verdict cites an index of 0 or 1")
 
 
+def _bool_count_in_a_control_verdict(bundle: Path) -> str:
+    doc = _json(bundle, "controls.json")
+    for i, control in enumerate(doc["controls"]):
+        for j, verdict in enumerate(control.get("verdicts") or ()):
+            for name in ("k", "passed", "failed", "not_evaluated"):
+                if verdict.get(name) in (0, 1):
+                    got = _as_bool(verdict, name)
+                    _put(bundle, "controls.json", doc)
+                    return (
+                        f"controls.json.controls[{i}].verdicts[{j}].{name}: "
+                        f"expected int, got {got!r}"
+                    )
+    raise AssertionError("no control verdict has a count of 0 or 1")
+
+
 def _bool_repetition_in_evaluations(bundle: Path) -> str:
     doc = _json(bundle, "evaluations.json")
     got = _as_bool(doc[0], "repetition")
@@ -458,11 +473,18 @@ def _bool_in_a_score_event_ref(bundle: Path) -> str:
     "plant",
     [
         _bool_in_a_control_ref,
+        _bool_count_in_a_control_verdict,
         _bool_repetition_in_evaluations,
         _bool_step_in_a_trace_event,
         _bool_in_a_score_event_ref,
     ],
-    ids=["control-ref", "evaluation-repetition", "trace-step", "score-event-ref"],
+    ids=[
+        "control-ref",
+        "control-count",
+        "evaluation-repetition",
+        "trace-step",
+        "score-event-ref",
+    ],
 )
 def test_a_bool_in_one_record_alone_is_named(
     reference_bundles: ReferenceBundles, tmp_path: Path, plant: Any
@@ -471,9 +493,10 @@ def test_a_bool_in_one_record_alone_is_named(
     it. Here the bool sits in one record only, and every other copy keeps
     the integer that ``True == 1`` compares equal to it -- so no cross-check
     sees a difference, and only that record's own typing can name it (the
-    R43 review's survivors O7 to O10: typing that skipped controls.json's
-    verdicts, the trace events or the score events' refs, or read
-    evaluations.json's repetition with ``int()``, passed the suite)."""
+    R43 review's survivors O7 to O11: typing that skipped controls.json's
+    verdicts or their counts, the trace events or the score events' refs,
+    or read evaluations.json's repetition with ``int()``, passed the
+    suite)."""
     bundle = _bundle(reference_bundles, tmp_path)
     expected = plant(bundle)
     errors = _errors(bundle)
