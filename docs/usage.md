@@ -84,7 +84,20 @@ evaluated for the preflight or the infrastructure is not evaluated by any
 evaluator and its output says `infra_failure`, and an evaluated run has its
 end state. Stopped or finished is read from the records, not the summary: a
 run stopped before any evaluator judged it has no `agent.terminal` event,
-and every other run's output is what that event gives. A malformed file is a finding, never a crash. A code-drift warning
+and every other run's output is what that event gives. Every record is
+read the way every other command reads it: one strict parser, which refuses
+a key repeated inside one JSON object, then the typed loaders, so a JSON
+`true` or `false` where a number belongs, or a `refs_version` that is not a
+whole number from 1, is an error naming the field. A record held twice -- a
+control id, a task run, an evaluator's result for a run, an end state, a
+tool call or a trace step -- is an error naming the file, the key and both
+positions. From format 0.5, each task run's verdict in `summary.json` must
+be what the orchestrator's own rule makes of its evaluators' results, and
+the counts, the not-evaluated causes and pass^k what its own rules make of
+those verdicts -- from format 0.6, where `controls.json` records each
+scenario's category, the category roll-ups too. `gate`, `rescore` and `triage`
+validate a bundle first and read nothing from one that fails. A malformed
+file is a finding, never a crash. A code-drift warning
 is printed when the code differs from the code that wrote the bundle --
 for a 0.6 bundle, the running package's hash against `package_sha256`; for
 older ones, the current checkout against the recorded `git_sha` -- and a

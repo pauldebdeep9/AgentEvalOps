@@ -41,12 +41,13 @@ evidence stays with the organisation
   an evidence report over the AI Verify testing framework's 112 process
   checks, and a checksummed manifest that `agentevalops sign` signs with
   `ssh-keygen`.
-- **Independent verification, three ways.** `validate-bundle` checks the
-  records against each other: a verdict changed in one of its three
-  records, a doctored citation or an unjustified budget stop is refused by
-  name. `rescore` re-derives every verdict from the bundle's own records and
-  answers `MATCH`, `CODE_CHANGED` or `DIFFER`. `gate` gives a fail-closed
-  pass/fail against the registered plan.
+- **Independent verification, three ways.** `validate-bundle` reads every
+  record one way and checks the records against each other: a verdict
+  changed in one of its three records or flipped in the summary, a record
+  held twice, a doctored citation or an unjustified budget stop is refused
+  by name. `rescore` re-derives every verdict from the bundle's own records
+  and answers `MATCH`, `CODE_CHANGED` or `DIFFER`. `gate` gives a
+  fail-closed pass/fail against the registered plan.
 - **Statistics that reproduce byte-for-byte.** Each scenario runs k times
   and passes only if every repetition passes (pass^k), with seeded
   bootstrap confidence intervals that a rescore of the bundle reproduces

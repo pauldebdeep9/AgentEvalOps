@@ -119,6 +119,31 @@ build adds to the text:
   one. At pre-R42 trust the defence against tampering is the signature
   (S1-S4, verified by V1), as for any bundle written before R42; C1 does
   not cover `controls.json`.
+- **Amended 2026-11-16 (R43): one reading, and each verdict held to its
+  results.** The R42 review found bundles that every check accepted and
+  that readers read two ways -- a parser differential: a control id twice
+  in `controls.json` (rescore kept the last copy, a reader of the JSON may
+  take the first), and a ref index written as JSON `true`, which Python's
+  `True == 1` compared equal to 1. The structural layer gains two rules
+  beside C1 and R6's. **One reading:** every record is parsed by one strict
+  parser (`bundles/serializers.py`'s `parse_json`, which refuses a key
+  repeated inside one JSON object) and loaded by the typed loaders every
+  reader uses; a record held twice is an error naming the file, the key and
+  both positions; a bool is not a number; and `refs_version` is a whole
+  number from 1, one rule that `validate-bundle` and rescore both ask.
+  **Each verdict held to its results:** from format 0.5, a task run's
+  verdict in `summary.json` must be what the orchestrator's own `verdict()`
+  makes of its evaluators' results, and the counts, causes and pass^k
+  what its `tally()` and `aggregate()` make of the verdicts -- with the
+  category roll-ups too from 0.6, where `controls.json` records each
+  scenario's category; one home for each rule, imported. C1 holds the three records
+  of each result; this rule holds the run's verdict, which C1 never covered
+  (the R42 review's finding 9), and the roll-ups the gate reads: forged to
+  all-pass alone, they made `gate` say PASS on a run that failed all 26
+  scenarios, and only rescore (`DIFFER`) saw it. Like C1, the verdict rule
+  catches an inconsistent edit, not a careful forger who remakes every copy
+  by the same rules and re-seals: only a signature, or rescore, does.
+  `gate`, rescore and `triage` validate a bundle first.
 - **Reviewed before it landed.** Four independent reviewers read the
   rescore slice through four lenses; one-line mutations of its rules showed
   ten of twelve surviving the first tests. Every confirmed finding was
