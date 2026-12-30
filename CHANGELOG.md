@@ -149,7 +149,8 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - **A control new to the running catalogue is shown, not counted**
-  (2026-12-30; R44, ADR-0008 as amended). `rescore` counted any control on
+  (2026-12-30; R44, `2fa5a20`, green on CI and Package; ADR-0008 as
+  amended). `rescore` counted any control on
   one side only as a difference, so the first control added to the
   catalogue would have made every older 0.6 bundle read `Verdicts: do not
   reproduce`. A control the bundle has no row for now decides only when a
