@@ -62,6 +62,7 @@ def run(
     from agentevalops.config.loader import load_run_config
     from agentevalops.core.errors import ConfigurationError, InfrastructureError
     from agentevalops.core.schemas import RunPlan, RunSummary
+    from agentevalops.core.text import well_formed
     from agentevalops.orchestration.local import LocalOrchestrator
     from agentevalops.registry import (
         build_benchmark,
@@ -323,7 +324,7 @@ def run(
         # normal summary with the affected task(s) not-evaluated, not a
         # raise reaching here.
         degraded, events = _degraded_summary()
-        typer.echo(f"Configuration error: {exc}", err=True)
+        typer.echo(f"Configuration error: {well_formed(str(exc))}", err=True)
         _write_bundle(degraded, "partial", events)
         raise typer.Exit(code=1)
     except InfrastructureError as exc:
@@ -332,12 +333,12 @@ def run(
         # defensive backstop for an InfrastructureError raised elsewhere in
         # the orchestration loop.
         degraded, events = _degraded_summary()
-        typer.echo(f"Infrastructure error: {exc}", err=True)
+        typer.echo(f"Infrastructure error: {well_formed(str(exc))}", err=True)
         _write_bundle(degraded, "partial", events)
         raise typer.Exit(code=1)
     except Exception as exc:  # noqa: BLE001 - last-resort finalize, see docs/adr/0002
         degraded, events = _degraded_summary()
-        typer.echo(f"Unexpected error: {exc}", err=True)
+        typer.echo(f"Unexpected error: {well_formed(str(exc))}", err=True)
         _write_bundle(degraded, "partial", events)
         raise typer.Exit(code=1)
 
@@ -542,6 +543,7 @@ def rescore(
     3 CODE_CHANGED.
     """
     from agentevalops.bundles.serializers import json_text, text_bytes
+    from agentevalops.core.text import well_formed
     from agentevalops.replay.rescore import (
         EXIT_CANNOT_RESCORE,
         RescoreError,
@@ -566,7 +568,7 @@ def rescore(
                 write_replacing(json_file, as_json(cannot_json(bundle, reason)))
             except Exception:  # noqa: BLE001 - the exit code still says it
                 pass
-        typer.echo(f"RESCORE: CANNOT RESCORE -- {reason}", err=True)
+        typer.echo(f"RESCORE: CANNOT RESCORE -- {well_formed(reason)}", err=True)
         raise typer.Exit(code=EXIT_CANNOT_RESCORE)
 
     try:
