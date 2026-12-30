@@ -149,7 +149,8 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - **A line separator in a record, or a closed pipe, never costs a run its
-  result** (2026-12-30; R48; ADR-0008 as amended). A run whose agent sent
+  result** (2026-12-30; R48, `36b6e02`, green on CI and
+  Package; ADR-0008 as amended). A run whose agent sent
   U+0085, U+2028 or U+2029 sealed, exited 0, and left a bundle that
   `validate-bundle` refused: the readers split the JSONL files at those
   characters too. The records of a `.jsonl` file are now separated by `"\n"`
