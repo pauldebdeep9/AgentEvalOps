@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 
-from agentevalops.bundles.serializers import to_jsonable
+from agentevalops.bundles.serializers import json_text, to_jsonable
 from agentevalops.core.errors import BundleError
 from agentevalops.core.schemas import TraceEvent
 from agentevalops.core.types import RunId
@@ -40,7 +39,7 @@ class LocalTraceStore:
                 f"Trace for run '{run_id}' is already finalized."
             )
         self._events.setdefault(run_id, []).append(event)
-        self._fh.write(json.dumps(to_jsonable(event), ensure_ascii=False))
+        self._fh.write(json_text(to_jsonable(event)))
         self._fh.write("\n")
         self._fh.flush()
         os.fsync(self._fh.fileno())

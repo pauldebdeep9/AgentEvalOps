@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 from pathlib import Path
 from typing import Any
 
 from agentevalops.bundles.constants import TEST_PLAN_FILENAME
-from agentevalops.bundles.serializers import read_json_file
+from agentevalops.bundles.serializers import (
+    json_text,
+    read_json_file,
+    text_bytes,
+)
 from agentevalops.core.schemas import (
     BusinessMetric,
     DeclaredTool,
@@ -124,8 +127,7 @@ def write_plan(directory: Path, plan: RunPlan) -> str:
     which the caller treats as "the run does not start"."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / TEST_PLAN_FILENAME
-    text = json.dumps(to_document(plan), indent=2, ensure_ascii=False) + "\n"
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text_bytes(json_text(to_document(plan), indent=2) + "\n"))
     return plan_sha256(path)
 
 

@@ -36,6 +36,7 @@ from agentevalops.core.schemas import (
     ToolDataClass,
     ToolPermission,
 )
+from agentevalops.core.text import well_formed
 
 __all__ = [
     "BOOTSTRAP_SAMPLES_DEFAULT",
@@ -329,7 +330,7 @@ def load_system_declaration(path: Path) -> SystemDeclaration:
         raise ConfigurationError(f"System declaration is not a file: {path}")
     try:
         data = path.read_bytes()
-        raw_loaded = yaml.safe_load(data.decode("utf-8"))
+        raw_loaded = well_formed(yaml.safe_load(data.decode("utf-8")))
     except OSError as exc:
         raise ConfigurationError(f"{path.name}: cannot read: {exc}") from exc
     except (yaml.YAMLError, UnicodeDecodeError) as exc:

@@ -15,6 +15,13 @@ records, and these loaders the only way to type them -- a drift guard
 parses a record file itself. A key repeated within one JSON object is an
 error, not the last copy silently kept, and a bool is not a number: two
 readers can no longer read one bundle two ways.
+
+No string stops a file from being written (ROADMAP R46): ``json_text`` and
+``text_bytes`` are the only way the package turns text into a file's
+bytes, and both replace a lone surrogate, which UTF-8 cannot encode
+(``core.text.well_formed``). A record that still holds one, or a file that
+is not UTF-8, was not written by this package: ``parse_json`` and
+``read_text`` refuse it.
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import re
 import types
 import typing
 from datetime import datetime
@@ -41,6 +49,7 @@ from agentevalops.core.schemas import (
     ToolCallRecord,
     TraceEvent,
 )
+from agentevalops.core.text import well_formed
 
 T = TypeVar("T")
 
@@ -85,12 +94,84 @@ class LoadError(ValueError):
     """A bundle's JSON does not fit the dataclass it is loaded into."""
 
 
+def json_text(data: Any, *, indent: int | None = None, sort_keys: bool = False) -> str:
+    """*data* as the JSON text of a file, no surrogate in it, raw or
+    escaped (R46). The rule goes over the data, not the text: two keys it
+    makes equal are one key, never the same key twice. Data without a
+    surrogate gives exactly ``json.dumps(..., ensure_ascii=False)``."""
+    return json.dumps(
+        well_formed(data), indent=indent, sort_keys=sort_keys, ensure_ascii=False
+    )
+
+
+def text_bytes(text: str) -> bytes:
+    """*text* as the UTF-8 bytes of a file (R46)."""
+    return well_formed(text).encode("utf-8")
+
+
+#: Where a lone surrogate can come from in JSON text: its escape, or itself.
+_ESCAPED_HALF = re.compile(r"\\u[dD][89a-fA-F]")
+_HALF = re.compile(r"[\ud800-\udfff]")
+
+#: The longest piece of a bundle's own text an error message repeats.
+_SHOWN = 200
+
+
+def _shown(text: str) -> str:
+    """*text* for an error message: ASCII, every other character and every
+    control character escaped, and cut to a readable length."""
+    text = ascii(text)[1:-1]
+    return text if len(text) <= _SHOWN else text[: _SHOWN - 3] + "..."
+
+
+def _may_hold_surrogate(text: str) -> bool:
+    """A quick look at JSON text before its document is walked; an escaped
+    pair is a maybe."""
+    if "\\u" in text and _ESCAPED_HALF.search(text) is not None:
+        return True
+    return not text.isascii() and _HALF.search(text) is not None
+
+
+def _lone_surrogate(document: Any) -> str | None:
+    """Where *document*, as parsed, first holds a surrogate -- the path to
+    the value, or to the object with the key -- with the character shown
+    escaped; None when it holds none."""
+    pending: list[tuple[str, Any]] = [("", document)]
+    while pending:
+        path, value = pending.pop()
+        if isinstance(value, str):
+            if (found := _HALF.search(value)) is not None:
+                where = _shown(path) or "the value"
+                return f"{where} holds a lone surrogate ({_shown(found.group())})"
+        elif isinstance(value, dict):
+            for key in value:
+                if (found := _HALF.search(key)) is not None:
+                    where = _shown(path) or "the object"
+                    return (
+                        f"{where} has a key that holds a lone surrogate "
+                        f"({_shown(found.group())})"
+                    )
+            pending += [
+                (f"{path}.{key}" if path else key, item)
+                for key, item in reversed(value.items())
+            ]
+        elif isinstance(value, list):
+            pending += [
+                (f"{path}[{n}]", value[n]) for n in reversed(range(len(value)))
+            ]
+    return None
+
+
 def parse_json(text: str | bytes, where: str) -> Any:
     """*text* parsed as JSON -- the one parser for a bundle's records (R43).
     A key repeated within one object is a ``LoadError`` naming it: Python's
     parser keeps the last copy, another reader may keep the first, and a
-    bundle must read one way. Malformed JSON raises ``json.JSONDecodeError``
-    as before."""
+    bundle must read one way. So is a lone surrogate in any key or value,
+    naming its place (R46): no file this package writes holds one, and no
+    file could hold what is read. Malformed JSON raises
+    ``json.JSONDecodeError`` as before."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         seen: dict[str, Any] = {}
@@ -100,12 +181,28 @@ def parse_json(text: str | bytes, where: str) -> Any:
             seen[key] = value
         return seen
 
-    return json.loads(text, object_pairs_hook=unique)
+    document = json.loads(text, object_pairs_hook=unique)
+    if _may_hold_surrogate(text):
+        found = _lone_surrogate(document)
+        if found is not None:
+            raise LoadError(f"{where}: {found}, which UTF-8 cannot encode")
+    return document
+
+
+def read_text(path: Path) -> str:
+    """The text of a bundle's file at *path*; a file that is not UTF-8 is a
+    ``LoadError`` naming it (R46)."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise LoadError(
+            f"{path.name} is not UTF-8: {exc.reason} at byte {exc.start}"
+        ) from None
 
 
 def read_json_file(path: Path) -> Any:
     """The JSON file at *path*, through ``parse_json``."""
-    return parse_json(path.read_text(encoding="utf-8"), path.name)
+    return parse_json(read_text(path), path.name)
 
 
 @functools.cache

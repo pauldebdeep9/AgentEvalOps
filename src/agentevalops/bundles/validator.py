@@ -64,6 +64,7 @@ from agentevalops.bundles.serializers import (
     load_metadata,
     load_run_config,
     parse_json,
+    read_text,
 )
 from agentevalops.bundles.signing import Signer, SigningError, verify_manifest
 from agentevalops.bundles.writer import _GIT_SHA_UNAVAILABLE, _capture_git_provenance
@@ -277,8 +278,8 @@ def _record_lines(path: Path) -> list[int]:
     """The line numbers of *path*'s non-empty lines -- what the reader
     loads, in order."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = read_text(path)
+    except (OSError, LoadError):
         return []
     return [n for n, line in enumerate(text.splitlines(), start=1) if line.strip()]
 
@@ -479,7 +480,7 @@ def validate_bundle(
         )
 
     try:
-        manifest_text = manifest_path.read_text(encoding="utf-8")
+        manifest_text = read_text(manifest_path)
         manifest: object = parse_json(manifest_text, MANIFEST_FILENAME)
     except (OSError, ValueError) as exc:
         errors.append(f"Cannot parse {MANIFEST_FILENAME}: {exc}")
@@ -585,7 +586,7 @@ def validate_bundle(
     for filename in json_files:
         path = bundle_path / filename
         try:
-            parse_json(path.read_text(encoding="utf-8"), filename)
+            parse_json(read_text(path), filename)
         except LoadError as exc:
             errors.append(str(exc))
         except (json.JSONDecodeError, OSError) as exc:
@@ -598,7 +599,7 @@ def validate_bundle(
     trace_line_count = 0
     if traces_path.exists():
         try:
-            text = traces_path.read_text(encoding="utf-8")
+            text = read_text(traces_path)
             for lineno, raw_line in enumerate(text.splitlines(), start=1):
                 stripped = raw_line.strip()
                 if not stripped:
@@ -615,6 +616,8 @@ def validate_bundle(
                     errors.append(str(exc))
                 except json.JSONDecodeError as exc:
                     errors.append(f"traces.jsonl line {lineno}: invalid JSON: {exc}")
+        except LoadError as exc:
+            errors.append(str(exc))
         except OSError as exc:
             errors.append(f"Cannot read traces.jsonl: {exc}")
     trace_event_count = trace_line_count
@@ -628,7 +631,10 @@ def validate_bundle(
         if not stream_path.exists():
             continue
         try:
-            lines = stream_path.read_text(encoding="utf-8").splitlines()
+            lines = read_text(stream_path).splitlines()
+        except LoadError as exc:
+            errors.append(str(exc))
+            continue
         except OSError as exc:
             errors.append(f"Cannot read {stream}: {exc}")
             continue
@@ -652,7 +658,7 @@ def validate_bundle(
     if summary_path.exists():
         try:
             summary_obj = parse_json(
-                summary_path.read_text(encoding="utf-8"), "summary.json"
+                read_text(summary_path), "summary.json"
             )
             if isinstance(summary_obj, dict):
                 tec = summary_obj.get("trace_event_count")
@@ -674,7 +680,7 @@ def validate_bundle(
     if evaluations_path.exists():
         try:
             ev_obj = parse_json(
-                evaluations_path.read_text(encoding="utf-8"), "evaluations.json"
+                read_text(evaluations_path), "evaluations.json"
             )
             if isinstance(ev_obj, list):
                 evaluation_count = len(ev_obj)
@@ -685,7 +691,7 @@ def validate_bundle(
     if policy_path.exists():
         try:
             policy_obj = parse_json(
-                policy_path.read_text(encoding="utf-8"), "policy.json"
+                read_text(policy_path), "policy.json"
             )
             if isinstance(policy_obj, dict):
                 verdict = policy_obj.get("verdict")
@@ -697,7 +703,7 @@ def validate_bundle(
     if metadata_path.exists():
         try:
             meta_obj = parse_json(
-                metadata_path.read_text(encoding="utf-8"), "metadata.json"
+                read_text(metadata_path), "metadata.json"
             )
             if isinstance(meta_obj, dict):
                 rid = meta_obj.get("run_id")

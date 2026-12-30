@@ -55,6 +55,7 @@ from agentevalops.core.schemas import (
     TraceEvent,
     TraceEventKind,
 )
+from agentevalops.core.text import well_formed
 from agentevalops.core.types import AgentId, RunId
 from agentevalops.environments.toy import run_calculator, toy_environment
 
@@ -172,13 +173,17 @@ class _ParsedResponse:
         for block in getattr(response, "content", []) or []:
             btype = getattr(block, "type", None)
             if btype == "text":
-                text_parts.append(str(getattr(block, "text", "")))
+                text_parts.append(well_formed(str(getattr(block, "text", ""))))
             elif btype == "tool_use":
+                # R46: no lone surrogate from here on -- not in the trace,
+                # not in a tool call, not in the conversation sent back.
                 tool_calls.append(
-                    (
-                        str(getattr(block, "id", "")),
-                        str(getattr(block, "name", "")),
-                        dict(getattr(block, "input", {}) or {}),
+                    well_formed(
+                        (
+                            str(getattr(block, "id", "")),
+                            str(getattr(block, "name", "")),
+                            dict(getattr(block, "input", {}) or {}),
+                        )
                     )
                 )
         self.text = " ".join(p for p in text_parts if p).strip()

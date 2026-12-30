@@ -20,6 +20,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, get_args
 
+from agentevalops.bundles.serializers import json_text
+from agentevalops.core.text import well_formed
+
 __all__ = [
     "SIDECAR_SUFFIX",
     "VERDICTS",
@@ -69,7 +72,7 @@ class Annotation:
         }
         if self.annotator is not None:
             data["annotator"] = self.annotator
-        return json.dumps(data, ensure_ascii=False)
+        return json_text(data)
 
 
 def _utcnow() -> datetime:
@@ -94,17 +97,18 @@ def append_annotation(
     annotator: str | None = None,
     now: Callable[[], datetime] = _utcnow,
 ) -> Annotation:
-    """Append one annotation to *bundle*'s sidecar, and return it."""
+    """Append one annotation to *bundle*'s sidecar, and return it as the
+    sidecar holds it: a lone surrogate in a note is U+FFFD (R46)."""
     if verdict not in VERDICTS:
         raise TriageError(f"verdict must be one of {list(VERDICTS)}, got {verdict!r}")
     annotation = Annotation(
         task_id=task_id,
         repetition=repetition,
         verdict=verdict,
-        note=note,
+        note=well_formed(note),
         annotated_at=now().isoformat(),
         run_id=run_id,
-        annotator=annotator,
+        annotator=well_formed(annotator),
     )
     with sidecar_path(bundle).open("a", encoding="utf-8") as handle:
         handle.write(annotation.to_line() + "\n")

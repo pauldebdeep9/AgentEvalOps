@@ -468,6 +468,60 @@ written only by the environment:
 - **`timestamp` is information only.** `rescore` (ADR-0005 D7) never
   compares it; `index` gives the order.
 - A call to an unknown tool is recorded too, with `executed: false`.
+- **Amended 2026-12-30 (R46; owner): what the harness records is
+  well-formed, and no string stops a file from being written.** A Python
+  string can hold half of a UTF-16 pair, a lone surrogate (U+D800 to
+  U+DFFF), and UTF-8 cannot encode it. A model can send one: an escaped
+  half in a tool call's JSON, or text cut at a token limit. One such
+  character cost the whole run: at the first event's append, or, when only
+  a tool call held it, at the final write, after every task had run. The
+  decisions, the owner's:
+  1. **One rule, one function** (`core/text.py`, `well_formed`). In a
+     string, a high surrogate followed at once by a low one becomes the
+     character the pair encodes, and any other surrogate becomes U+FFFD.
+     In a dict, a list or a tuple the same, on keys and values, all the way
+     down; if two keys become equal, the later one wins. Nothing else
+     changes, and applying it twice changes nothing.
+  2. **Applied where an agent's text comes in**, before anything stores,
+     judges or forwards it: each runner event's payload (D17's stamping is
+     the same place), and each tool call's name and arguments before the
+     environment sees them. Both are in the orchestrator, so no runner and
+     no environment can skip it; it wraps the environment the benchmark
+     hands back. The agent's report of a call and the harness's record go
+     through one function, so D14's cross-check cannot disagree because of
+     it. The same wrapper holds what the environment gives back, and the
+     text of the error that stopped a task run is held too.
+  3. **Applied again wherever text becomes a file's bytes**: the trace
+     store, every file of the bundle, the plan, the manifest, the triage
+     sidecar, and rescore's `--json` (`json_text` and `text_bytes` in
+     `bundles/serializers.py`; a test counts every other call that could
+     write). Text already well-formed is written exactly as before.
+  4. **`validate-bundle` refuses what the tool never writes**: a surrogate
+     in any key or value of the bundle's JSON and JSONL files, naming the
+     file and the place, and such a file that is not UTF-8. No era gate.
+     `gate`, rescore and `triage` validate first, so they refuse too.
+  5. **`rescore --json` writes its result and exits with the outcome's own
+     code** (ADR-0008 R2). A traceback's exit 1 would read as `DIFFER`.
+  6. **The model-backed runners apply the rule to what the provider sends**,
+     so the conversation they send back holds no surrogate either. An
+     argument's escaped half is a surrogate only once decoded, so the
+     arguments sent back are then written again from what the tool was given.
+  7. No format change, no new dependency, and no change to what an
+     evaluator, the policy checker or the gate decides.
+
+  Found by the review and covered by the same rule: a run config or a
+  system declaration can hold a surrogate too, as a YAML escape. The run
+  was judged by the name as loaded and a rescore by the name as written, so
+  an honest run read `DIFFER`; both files are now made well-formed on load.
+  A terminal that cannot show a character gets it escaped.
+
+  **Reviewed before it landed.** Five independent reviewers, each in its own worktree
+  with its own scripts: conformance, one path, read-only and paths, and two
+  on the tests. 123 one-line mutations: 88 killed, 8 equivalent, 27
+  survived; each of the 27 now fails a test, and so do 14 more of the rules
+  the fix round added. 11,195 edited bundles: every one holding a surrogate
+  or a byte that is not UTF-8 was refused, naming the file. What the review
+  found that is older than R46 and not a surrogate is in ROADMAP §0.
 
 **D5. The simulated approver is the environment's gate, and nothing
 unapproved runs.**

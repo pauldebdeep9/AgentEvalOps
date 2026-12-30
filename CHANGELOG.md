@@ -148,6 +148,20 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **A lone surrogate never loses a run or a result** (2026-12-30; R46;
+  ADR-0006 D4 and ADR-0008 as amended). Half of a UTF-16 pair in an agent's
+  text cannot be written as UTF-8, and one ended `agentevalops run` in a
+  traceback with nothing sealed -- after every task had run, when only a
+  tool call held it. The orchestrator now replaces it with U+FFFD (or with
+  the one character, for a split pair) in every event and every tool call
+  before anything stores or judges it; every file is written through the
+  same rule; and the OpenAI, Azure and LangGraph runners apply it to what
+  the provider sends. `validate-bundle`, and with it `gate`, `rescore` and
+  `triage`, refuses a bundle whose JSON or JSONL files hold a surrogate or
+  are not UTF-8; the second used to end in a traceback. `rescore` no longer
+  exits 1, `DIFFER`'s code, for a path it cannot look at or a result it
+  cannot write. Text without a surrogate is recorded and written byte for
+  byte as before. No format change.
 - **A control new to the running catalogue is shown, not counted**
   (2026-12-30; R44, `2fa5a20`, green on CI and Package; ADR-0008 as
   amended). `rescore` counted any control on

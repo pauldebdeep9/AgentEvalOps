@@ -25,6 +25,7 @@ from agentevalops.core.protocols import (
 from agentevalops.core.schemas import (
     BUDGET_STOP,
     AgentInput,
+    EndState,
     EndStateRecord,
     EnvHandle,
     NotEvaluatedCause,
@@ -36,8 +37,11 @@ from agentevalops.core.schemas import (
     TaskRunResult,
     TaskSpec,
     ToolCallRecord,
+    ToolResult,
+    ToolSpec,
     TraceEvent,
 )
+from agentevalops.core.text import well_formed
 from agentevalops.core.types import RunId
 from agentevalops.orchestration.verdicts import (
     close_summary,
@@ -84,11 +88,50 @@ def _not_evaluated_result(
     (docs/adr/0006 D1). Every evaluator that would have applied records the
     task run as not evaluated, with the cause (D16). ``stage``, when given,
     is folded into the error/notes text so the paths stay distinguishable.
+    The error's own text can be a provider's, so it is made well-formed
+    like an event's (R46).
     """
-    detail = f"{stage}: {exc}" if stage else str(exc)
+    detail = well_formed(f"{stage}: {exc}" if stage else str(exc))
     return stopped(
         task, detail, cause or _cause_of(exc), events, evaluators, repetition=repetition
     )
+
+
+class _WellFormedEnvironment:
+    """A task's tool environment as the agent reaches it, with no lone
+    surrogate in a call, its result, the end state or the records (ROADMAP
+    R46; docs/adr/0006, amended). The tool specs pass as declared.
+
+    The orchestrator puts it around whatever environment the benchmark
+    hands back, so no runner and no environment can skip the rule: a call's
+    name and arguments are made well-formed before the environment sees
+    them -- the handler, the result, the record and the end state carry one
+    text -- and what the environment gives back is held to the same.
+    """
+
+    def __init__(self, inner: ToolEnvironment) -> None:
+        self._inner = inner
+
+    async def list_tools(self) -> Sequence[ToolSpec]:
+        return await self._inner.list_tools()
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        result = await self._inner.call(well_formed(name), well_formed(arguments))
+        return dataclasses.replace(result, content=well_formed(result.content))
+
+    async def snapshot(self) -> EndState:
+        return well_formed(await self._inner.snapshot())
+
+    def records(self) -> Sequence[ToolCallRecord]:
+        return tuple(
+            dataclasses.replace(
+                record,
+                tool_name=well_formed(record.tool_name),
+                arguments=well_formed(record.arguments),
+                result=well_formed(record.result),
+            )
+            for record in self._inner.records()
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -366,7 +409,7 @@ class LocalOrchestrator:
                     ),
                     events,
                 )
-            environment = handle.tools
+            environment = _WellFormedEnvironment(handle.tools)
             # docs/adr/0006 D6: the agent may see a varied task text under a
             # seed derived from the run's seed, the task and the repetition;
             # the evaluators judge against the task as declared.
@@ -380,7 +423,7 @@ class LocalOrchestrator:
             agent_input = AgentInput(
                 task=seen,
                 context={"run_id": run_id, "repetition": repetition, "seed": seed},
-                environment=handle.tools,
+                environment=environment,
             )
             limits = self._config.resource_limits
 
@@ -391,6 +434,8 @@ class LocalOrchestrator:
                     # says which task run an event belongs to.
                     event.task_id = task.task_id
                     event.repetition = repetition
+                    # R46: before anything stores, judges or forwards it.
+                    event.payload = well_formed(event.payload)
                     await self._trace_store.append(run_id, event)
                     events.append(event)
             except (InfrastructureError, ConfigurationError) as exc:
@@ -452,12 +497,13 @@ class LocalOrchestrator:
         try:
             handle = await self._prepare(task)
         except (InfrastructureError, ConfigurationError) as exc:
-            failed = PreflightResult(task.task_id, False, f"prepare_environment: {exc}")
+            cause = well_formed(f"prepare_environment: {exc}")
+            failed = PreflightResult(task.task_id, False, cause)
             return failed, True
         try:
-            environment = handle.tools
-            if environment is None:
+            if handle.tools is None:
                 return PreflightResult(task.task_id, False, "no tool environment"), True
+            environment = _WellFormedEnvironment(handle.tools)
             try:
                 runner = MockAgentRunner(scripts={str(task.task_id): script})
             except ConfigurationError as exc:
@@ -471,6 +517,7 @@ class LocalOrchestrator:
             stream = await runner.run(agent_input, self._config.resource_limits)
             async for event in stream:
                 event.task_id = task.task_id
+                event.payload = well_formed(event.payload)
                 events.append(event)
             state = EndStateRecord(task.task_id, 0, dict(await environment.snapshot()))
             judged = await judge(

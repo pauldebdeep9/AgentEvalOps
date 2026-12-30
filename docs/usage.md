@@ -60,6 +60,12 @@ so its checksums cover them all.
 | `evidence_report.md` | The testing framework's 112 checks by principle, with evidence pointers where a citing scenario ran and the organisation's Implemented and Elaboration columns left blank; a Scenarios table; the MGF-Agentic and Starter Kit controls; the pinned sources |
 | `manifest.json.sig` | Optional: a detached `ssh-keygen` signature over `manifest.json` (see [Signing a bundle](#signing-a-bundle)) |
 
+A `U+FFFD` (`\ufffd`, the replacement character) in a record stands where
+the agent sent half of a UTF-16 pair, for example text cut at a token
+limit, which no UTF-8 file can hold; the tool was called with the same
+text the record shows. It can also be a character the agent sent itself:
+the record does not tell the two apart.
+
 Bundles at formats 0.1 to 0.5 are still read and validated; a reader
 treats what they lack as the documented default, and a 0.5 bundle's
 `git_sha` keeps its old meaning, the invocation's checkout.
@@ -99,7 +105,10 @@ be what the orchestrator's own rule makes of its evaluators' results, and
 the counts, the not-evaluated causes and pass^k what its own rules make of
 those verdicts -- from format 0.6, where `controls.json` records each
 scenario's category, the category roll-ups too. `gate`, `rescore` and `triage`
-validate a bundle first and read nothing from one that fails. A malformed
+validate a bundle first and read nothing from one that fails. A JSON or
+JSONL file that is not UTF-8, or that holds half of a UTF-16 pair (a lone
+surrogate, `\ud83d`), is an error naming the file: this tool never writes
+one. A malformed
 file is a finding, never a crash. A code-drift warning
 is printed when the code differs from the code that wrote the bundle --
 for a 0.6 bundle, the running package's hash against `package_sha256`; for

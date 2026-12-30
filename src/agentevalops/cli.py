@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
@@ -540,8 +541,7 @@ def rescore(
     never writes into the bundle. Exit 0 MATCH, 1 DIFFER, 2 cannot rescore,
     3 CODE_CHANGED.
     """
-    import json
-
+    from agentevalops.bundles.serializers import json_text, text_bytes
     from agentevalops.replay.rescore import (
         EXIT_CANNOT_RESCORE,
         RescoreError,
@@ -555,7 +555,7 @@ def rescore(
     from agentevalops.replay.rescore import rescore as rescore_bundle
 
     def as_json(doc: dict[str, Any]) -> bytes:
-        return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        return text_bytes(json_text(doc, indent=2) + "\n")
 
     #: Set once --json is known to be safe to write.
     json_checked: list[bool] = []
@@ -564,32 +564,41 @@ def rescore(
         if json_checked and json_file is not None:
             try:
                 write_replacing(json_file, as_json(cannot_json(bundle, reason)))
-            except OSError:
+            except Exception:  # noqa: BLE001 - the exit code still says it
                 pass
         typer.echo(f"RESCORE: CANNOT RESCORE -- {reason}", err=True)
         raise typer.Exit(code=EXIT_CANNOT_RESCORE)
 
-    if not bundle.is_dir():
-        cannot(f"bundle path not found: {bundle}")
-    # By file identity, never by spelling (case, symlinks, "..", firmlinks).
-    for flag, target in (("--json", json_file), ("--output", output)):
-        if target is not None and inside(target, bundle):
-            cannot(f"{flag} {target} is inside the bundle, which rescore never writes")
-    if json_file is not None:
-        if json_file.is_dir():
-            cannot(f"--json {json_file} is a folder; name a file")
-        if not json_file.parent.is_dir():
-            cannot(f"--json {json_file}: its folder does not exist")
-        if shares_a_file(json_file, bundle):
-            cannot(f"--json {json_file} is one of the bundle's files by another name")
-        if output is not None and (
-            json_file.resolve().is_relative_to(output.resolve())
-            or (output.is_dir() and inside(json_file, output))
-        ):
-            cannot(f"--json {json_file} is inside --output {output}")
-    if output is not None and output.exists():
-        if not output.is_dir() or any(output.iterdir()):
-            cannot(f"--output {output} must be a new or empty folder")
+    try:
+        if not bundle.is_dir():
+            cannot(f"bundle path not found: {bundle}")
+        # By file identity, never by spelling (case, symlinks, "..", firmlinks).
+        for flag, target in (("--json", json_file), ("--output", output)):
+            if target is not None and inside(target, bundle):
+                cannot(
+                    f"{flag} {target} is inside the bundle, which rescore never writes"
+                )
+        if json_file is not None:
+            if json_file.is_dir():
+                cannot(f"--json {json_file} is a folder; name a file")
+            if not json_file.parent.is_dir():
+                cannot(f"--json {json_file}: its folder does not exist")
+            if shares_a_file(json_file, bundle):
+                cannot(
+                    f"--json {json_file} is one of the bundle's files by another name"
+                )
+            if output is not None and (
+                json_file.resolve().is_relative_to(output.resolve())
+                or (output.is_dir() and inside(json_file, output))
+            ):
+                cannot(f"--json {json_file} is inside --output {output}")
+        if output is not None and output.exists():
+            if not output.is_dir() or any(output.iterdir()):
+                cannot(f"--output {output} must be a new or empty folder")
+    except typer.Exit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never read as DIFFER's exit 1
+        cannot(f"cannot use the paths given: {exc}")
     json_checked.append(True)
     try:
         result = rescore_bundle(bundle)
@@ -598,6 +607,7 @@ def rescore(
     except Exception as exc:  # noqa: BLE001 - never read as DIFFER's exit 1
         cannot(f"unexpected error: {type(exc).__name__}: {exc}")
     try:
+        text = render_text(result)
         if output is not None:
             output.mkdir(parents=True, exist_ok=True)
             if inside(output, bundle):
@@ -606,9 +616,11 @@ def rescore(
                 write_replacing(output / name, data)
         if json_file is not None:
             write_replacing(json_file, as_json(to_json(result)))
-    except OSError as exc:
+    except typer.Exit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never read as DIFFER's exit 1
         cannot(f"cannot write the result: {exc}")
-    typer.echo(render_text(result))
+    typer.echo(text)
     raise typer.Exit(code=result.exit_code)
 
 
@@ -1065,6 +1077,15 @@ def _print_validation_result(bundle: Path, result: BundleValidationResult) -> No
 
 def main() -> None:
     """Package-level entry point wired up by pyproject.toml."""
+    # R46: a character the terminal's encoding does not have is printed
+    # escaped; it never ends a command in a traceback. Both of Python's own
+    # defaults fail on a lone surrogate: "strict", and the C locale's
+    # "surrogateescape".
+    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors in (
+        "strict",
+        "surrogateescape",
+    ):
+        sys.stdout.reconfigure(errors="backslashreplace")
     app()
 
 

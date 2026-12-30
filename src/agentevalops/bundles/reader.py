@@ -30,7 +30,7 @@ from agentevalops.bundles.constants import (
     peek_declared_format_version,
     required_files_for_version,
 )
-from agentevalops.bundles.serializers import LoadError, parse_json
+from agentevalops.bundles.serializers import LoadError, parse_json, read_text
 from agentevalops.core.errors import BundleError
 
 # Backward-compat alias used by tests that imported BUNDLE_FILES from writer.
@@ -216,7 +216,9 @@ class BundleReader:
         """Return the parsed JSON value from *filename* (any type)."""
         path = self._path / filename
         try:
-            text = path.read_text(encoding="utf-8")
+            text = read_text(path)
+        except LoadError as exc:
+            raise BundleError(str(exc)) from exc
         except OSError as exc:
             raise BundleError(
                 f"Cannot read '{filename}': {exc}"
@@ -266,7 +268,9 @@ class BundleReader:
         """Parse a newline-delimited JSON file; empty lines are skipped."""
         path = self._path / filename
         try:
-            text = path.read_text(encoding="utf-8")
+            text = read_text(path)
+        except LoadError as exc:
+            raise BundleError(str(exc)) from exc
         except OSError as exc:
             raise BundleError(
                 f"Cannot read '{filename}': {exc}"

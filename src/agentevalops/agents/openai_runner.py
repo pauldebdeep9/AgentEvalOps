@@ -60,6 +60,7 @@ from agentevalops.core.schemas import (
     TraceEvent,
     TraceEventKind,
 )
+from agentevalops.core.text import well_formed
 from agentevalops.core.types import AgentId, RunId
 from agentevalops.environments.toy import run_calculator, toy_environment
 
@@ -201,16 +202,20 @@ class _ParsedResponse:
         choice = choices[0] if choices else None
         message = getattr(choice, "message", None)
         self.finish_reason = getattr(choice, "finish_reason", None)
-        self.text = str(getattr(message, "content", None) or "").strip()
+        # R46: no lone surrogate from here on -- not in the trace, not in a
+        # tool call, not in the conversation sent back.
+        self.text = well_formed(str(getattr(message, "content", None) or "")).strip()
 
         tool_calls: list[tuple[str, str, str]] = []
         for tc in getattr(message, "tool_calls", None) or []:
             func = getattr(tc, "function", None)
             tool_calls.append(
-                (
-                    str(getattr(tc, "id", "")),
-                    str(getattr(func, "name", "")),
-                    str(getattr(func, "arguments", "") or ""),
+                well_formed(
+                    (
+                        str(getattr(tc, "id", "")),
+                        str(getattr(func, "name", "")),
+                        str(getattr(func, "arguments", "") or ""),
+                    )
                 )
             )
         self.tool_calls = tool_calls
@@ -570,21 +575,19 @@ class OpenAIRunner:
             finished_answer: str | None = None
 
             for tool_id, tool_name, args_raw in parsed.tool_calls:
-                assistant_tool_calls.append(
-                    {
-                        "id": tool_id,
-                        "type": "function",
-                        "function": {"name": tool_name, "arguments": args_raw},
-                    }
-                )
-
                 # Tool arguments arrive as a JSON string, not a parsed dict —
                 # malformed JSON from the model is normal, not exceptional.
                 # Parse defensively; never raise on bad model output.
                 parse_error: str | None = None
                 tool_input: dict[str, Any] = {}
                 try:
-                    decoded = json.loads(args_raw) if args_raw else {}
+                    received = json.loads(args_raw) if args_raw else {}
+                    # R46: an escaped half ("\ud83d") is a surrogate only
+                    # once decoded; the text sent back then says what the
+                    # tool was given.
+                    decoded = well_formed(received)
+                    if decoded is not received:
+                        args_raw = json.dumps(decoded)
                     if not isinstance(decoded, dict):
                         raise ValueError(
                             "tool arguments JSON did not decode to an object"
@@ -592,6 +595,13 @@ class OpenAIRunner:
                     tool_input = decoded
                 except (json.JSONDecodeError, ValueError) as exc:
                     parse_error = str(exc)
+                assistant_tool_calls.append(
+                    {
+                        "id": tool_id,
+                        "type": "function",
+                        "function": {"name": tool_name, "arguments": args_raw},
+                    }
+                )
 
                 yield TraceEvent(
                     run_id=run_id,

@@ -37,6 +37,7 @@ from agentevalops.core.schemas import (
     RunLimits,
     SystemDeclaration,
 )
+from agentevalops.core.text import well_formed
 from agentevalops.core.types import BACKEND_AWS, AgentId, BackendId, RunId
 
 # ---------------------------------------------------------------------------
@@ -271,7 +272,9 @@ def load_run_config(path: Path) -> LoadedRunConfig:
     # ------------------------------------------------------------------
     try:
         with path.open(encoding="utf-8") as fh:
-            raw_loaded = yaml.safe_load(fh)
+            # R46: the run is judged by the text config.json will hold, so
+            # a rescore, which reads it there, judges the same.
+            raw_loaded = well_formed(yaml.safe_load(fh))
     except yaml.YAMLError as exc:
         raise ConfigurationError(
             f"Malformed YAML in {path}: {exc}"

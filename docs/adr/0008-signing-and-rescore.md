@@ -239,6 +239,13 @@ build adds to the text:
   found is older than R44 and is recorded, not fixed here: decisions 9 to
   11, and a lone surrogate that ends `rescore --json`, and a run, in a
   traceback (R46).
+- **Amended 2026-12-30 (R46; owner): text no file can hold.** One reading
+  (R43) gains two refusals, with no era gate: a lone surrogate in any key
+  or value of a bundle's JSON and JSONL files, and such a file that is not
+  UTF-8. `rescore` ends in one of R2's four codes whatever the paths, the
+  result or the terminal hold; an error before or while writing the result
+  is "cannot rescore", never a traceback's exit 1. The decisions are in
+  ADR-0006 D4, as amended.
 - **Reviewed before it landed.** Four independent reviewers read the
   rescore slice through four lenses; one-line mutations of its rules showed
   ten of twelve surviving the first tests. Every confirmed finding was

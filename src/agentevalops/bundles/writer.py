@@ -29,7 +29,6 @@ content files.  ``manifest.json`` is not checksummed inside itself.
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -56,7 +55,7 @@ from agentevalops.bundles.provenance import (
     package_git_provenance,
     package_sha256,
 )
-from agentevalops.bundles.serializers import to_jsonable
+from agentevalops.bundles.serializers import json_text, text_bytes, to_jsonable
 from agentevalops.core.errors import BundleError
 from agentevalops.core.schemas import (
     EndStateRecord,
@@ -189,15 +188,11 @@ def _azure_resource() -> str | None:
 
 
 def _json(data: Any) -> bytes:
-    return (json.dumps(to_jsonable(data), indent=2, ensure_ascii=False) + "\n").encode(
-        "utf-8"
-    )
+    return text_bytes(json_text(to_jsonable(data), indent=2) + "\n")
 
 
 def _jsonl(items: Sequence[Any]) -> bytes:
-    return "".join(
-        json.dumps(to_jsonable(item), ensure_ascii=False) + "\n" for item in items
-    ).encode("utf-8")
+    return text_bytes("".join(json_text(to_jsonable(item)) + "\n" for item in items))
 
 
 def render_bundle(
@@ -287,7 +282,7 @@ def render_bundle(
             tool_calls,
         ),
         CONTROLS_FILENAME: _json(controls),
-        EVIDENCE_REPORT_FILENAME: (evidence_report + "\n").encode("utf-8"),
+        EVIDENCE_REPORT_FILENAME: text_bytes(evidence_report + "\n"),
         REPLAY_COMMAND_FILENAME: _replay_command(
             run_config, config_name, stamp, test_plan_sha256
         ),
@@ -387,7 +382,7 @@ def _report(
     the run's own timestamp, as metadata.json records it (ADR-0008
     decision 9). *tool_calls* are the run's harness records, for the
     "Where runs first fail" matrix (R37)."""
-    return render_report(
+    report = render_report(
         run_config,
         summary,
         list(all_events),
@@ -397,7 +392,8 @@ def _report(
         runner_id,
         created_at,
         tool_calls,
-    ).encode("utf-8")
+    )
+    return text_bytes(report)
 
 
 def _replay_command(
@@ -464,7 +460,7 @@ def _replay_command(
     if run_config.deployment is not None:
         resource = stamp.azure_resource or _GIT_SHA_UNAVAILABLE
         lines.append(f"{_AZURE_RESOURCE_LINE}{resource}")
-    return ("\n".join(lines) + "\n").encode("utf-8")
+    return text_bytes("\n".join(lines) + "\n")
 
 
 class BundleWriter:

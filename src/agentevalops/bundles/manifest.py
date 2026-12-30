@@ -32,6 +32,7 @@ from agentevalops.bundles.constants import (
     MANIFEST_FILENAME,
     required_files_for_version,
 )
+from agentevalops.bundles.serializers import json_text, text_bytes
 
 
 def _sha256_file(path: Path) -> str:
@@ -54,7 +55,7 @@ def _extract_run_fields(bundle_dir: Path) -> dict[str, Any]:
                 run_id = meta.get("run_id")
                 if run_id is not None:
                     run["run_id"] = run_id
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):  # not JSON, or not UTF-8
             pass
 
     config_path = bundle_dir / "config.json"
@@ -71,7 +72,7 @@ def _extract_run_fields(bundle_dir: Path) -> dict[str, Any]:
                 scenario = cfg.get("benchmark_scenario")
                 if scenario is not None:
                     run["scenario"] = scenario
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):  # not JSON, or not UTF-8
             pass
 
     return run
@@ -139,8 +140,7 @@ def write_manifest(bundle_dir: Path) -> Path:
     """
     manifest = generate_manifest(bundle_dir)
     out_path = bundle_dir / MANIFEST_FILENAME
-    out_path.write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        encoding="utf-8",
+    out_path.write_bytes(
+        text_bytes(json_text(manifest, indent=2, sort_keys=True) + "\n")
     )
     return out_path
