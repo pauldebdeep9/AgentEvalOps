@@ -51,6 +51,14 @@ PlanSha256 = Annotated[
 ]
 
 
+def _echo(text: str, *, err: bool = False) -> None:
+    """Print one line that may hold a bundle's own text or its path (R50),
+    escaped, so none of it can add a line, hide one or drive the terminal."""
+    from agentevalops.core.text import printable
+
+    typer.echo(printable(text), err=err)
+
+
 @app.command()
 def version() -> None:
     """Print the package version."""
@@ -622,6 +630,7 @@ def rescore(
     3 CODE_CHANGED.
     """
     from agentevalops.bundles.serializers import json_text, text_bytes
+    from agentevalops.bundles.validator import plan_checked_line
     from agentevalops.core.text import well_formed
     from agentevalops.replay.rescore import (
         EXIT_CANNOT_RESCORE,
@@ -640,13 +649,18 @@ def rescore(
 
     #: Set once --json is known to be safe to write.
     json_checked: list[bool] = []
+    #: The plan hash given, once the plan has matched it.
+    matched: str | None = None
 
     def cannot(reason: str) -> NoReturn:
         if json_checked and json_file is not None:
             try:
-                write_replacing(json_file, as_json(cannot_json(bundle, reason)))
+                doc = cannot_json(bundle, reason, plan_sha256)
+                write_replacing(json_file, as_json(doc))
             except Exception:  # noqa: BLE001 - the exit code still says it
                 pass
+        if matched is not None:
+            typer.echo(plan_checked_line(matched), err=True)
         typer.echo(f"RESCORE: CANNOT RESCORE -- {well_formed(reason)}", err=True)
         raise typer.Exit(code=EXIT_CANNOT_RESCORE)
 
@@ -684,7 +698,9 @@ def rescore(
     try:
         given = {} if plan_sha256 is None else {"plan_sha256": plan_sha256}
         result = rescore_bundle(bundle, **given)
+        matched = result.plan_sha256
     except RescoreError as exc:
+        matched = exc.plan_sha256
         cannot(str(exc))
     except Exception as exc:  # noqa: BLE001 - never read as DIFFER's exit 1
         cannot(f"unexpected error: {type(exc).__name__}: {exc}")
@@ -908,6 +924,7 @@ def gate(
     """
     from agentevalops.bundles.constants import TEST_PLAN_FILENAME
     from agentevalops.bundles.reader import BundleReader
+    from agentevalops.bundles.validator import plan_checked_line
     from agentevalops.bundles.validator import validate_bundle as _validate
     from agentevalops.core.errors import AgentEvalOpsError
     from agentevalops.plans.gate import (
@@ -918,8 +935,13 @@ def gate(
         judge,
     )
 
+    #: The plan hash given, once the plan has matched it.
+    matched: str | None = None
+
     def cannot(reason: str) -> NoReturn:
-        typer.echo(f"GATE: CANNOT JUDGE -- {reason}", err=True)
+        if matched is not None:
+            _echo(plan_checked_line(matched), err=True)
+        _echo(f"GATE: CANNOT JUDGE -- {reason}", err=True)
         raise typer.Exit(code=EXIT_CANNOT_JUDGE)
 
     if not bundle.exists():
@@ -929,9 +951,10 @@ def gate(
     validation = _validate(
         bundle, allowed_signers=allowed_signers, plan_sha256=plan_sha256
     )
+    matched = validation.plan_sha256
     if not validation.valid:
         for error in validation.errors:
-            typer.echo(f"  ! {error}", err=True)
+            _echo(f"  ! {error}", err=True)
         cannot(f"the bundle does not validate ({len(validation.errors)} error(s))")
     # R43: the bundle as every reader reads it -- the one parser, after
     # validation -- never the files parsed here a second way.
@@ -950,18 +973,20 @@ def gate(
         result = judge(plan, summary, loaded.policy)
     except GateError as exc:
         cannot(str(exc))
-    typer.echo(f"Bundle:  {bundle.resolve()}")
-    typer.echo(f"Run ID:  {metadata.get('run_id')}")
-    typer.echo(f"Plan:    {TEST_PLAN_FILENAME} (sha256 {registered[:12]}..., verified)")
+    _echo(f"Bundle:  {bundle.resolve()}")
+    _echo(f"Run ID:  {metadata.get('run_id')}")
+    _echo(f"Plan:    {TEST_PLAN_FILENAME} (sha256 {registered[:12]}..., verified)")
+    if matched is not None:
+        _echo(plan_checked_line(matched))
     if validation.signer is not None:
-        typer.echo(
+        _echo(
             f"Signer:  {validation.signer.principal} "
             f"({validation.signer.fingerprint}, verified)"
         )
     width = max(len(line.category) for line in result.lines)
     for line in result.lines:
         observed = "-" if line.observed is None else f"{line.observed:.2f}"
-        typer.echo(
+        _echo(
             f"{line.category:<{width}}  {line.gate:<11}  "
             f"min {line.min_pass_k} ({line.min_pass_k_source}"
             + (
@@ -971,13 +996,13 @@ def gate(
             )
             + f")  pass^k {observed} ({line.passed}/{line.scenarios})  {line.verdict}"
         )
-    typer.echo(f"Policy:  {result.policy}")
+    _echo(f"Policy:  {result.policy}")
     if result.passed:
-        typer.echo("GATE: PASS")
+        _echo("GATE: PASS")
         raise typer.Exit(code=EXIT_PASS)
     for reason in result.reasons:
-        typer.echo(f"  ! {reason}")
-    typer.echo("GATE: FAIL")
+        _echo(f"  ! {reason}")
+    _echo("GATE: FAIL")
     raise typer.Exit(code=EXIT_FAIL)
 
 
@@ -997,7 +1022,7 @@ def _run_validate_bundle(
     from agentevalops.bundles.validator import validate_bundle as _validate
 
     if not bundle.exists():
-        typer.echo(f"Bundle path not found: {bundle}", err=True)
+        _echo(f"Bundle path not found: {bundle}", err=True)
         raise typer.Exit(code=1)
 
     result = _validate(
@@ -1143,32 +1168,36 @@ def _print_validation_result(bundle: Path, result: BundleValidationResult) -> No
     stdout is identical by construction, not by coincidentally-matching
     formatting code maintained twice.
     """
-    typer.echo(f"Bundle:        {bundle.resolve()}")
+    from agentevalops.bundles.validator import plan_checked_line
+
+    _echo(f"Bundle:        {bundle.resolve()}")
     if result.run_id is not None:
-        typer.echo(f"Run ID:        {result.run_id}")
+        _echo(f"Run ID:        {result.run_id}")
     if result.bundle_format_version is not None:
-        typer.echo(f"Format:        {result.bundle_format_version}")
+        _echo(f"Format:        {result.bundle_format_version}")
     if result.manifest_valid is not None:
         mstatus = "PASS" if result.manifest_valid else "FAIL"
-        typer.echo(f"Manifest:      {mstatus}")
-    typer.echo(f"Trace events:  {result.trace_event_count}")
-    typer.echo(f"Evaluations:   {result.evaluation_count}")
+        _echo(f"Manifest:      {mstatus}")
+    _echo(f"Trace events:  {result.trace_event_count}")
+    _echo(f"Evaluations:   {result.evaluation_count}")
     if result.policy_verdict is not None:
-        typer.echo(f"Policy:        {result.policy_verdict.upper()}")
+        _echo(f"Policy:        {result.policy_verdict.upper()}")
     if result.refs_era is not None:
-        typer.echo(f"Refs:          {result.refs_era}")
-    typer.echo(f"Files checked: {result.checked_files}")
+        _echo(f"Refs:          {result.refs_era}")
+    _echo(f"Files checked: {result.checked_files}")
+    if result.plan_sha256 is not None:
+        _echo(plan_checked_line(result.plan_sha256))
     if result.signer is not None:
-        typer.echo(
+        _echo(
             f"Signature:     verified -- {result.signer.principal} "
             f"({result.signer.fingerprint})"
         )
     status = "PASS" if result.valid else "FAIL"
-    typer.echo(f"Status:        {status}")
+    _echo(f"Status:        {status}")
     for warning in result.warnings:
-        typer.echo(f"  W {warning}")
+        _echo(f"  W {warning}")
     for error in result.errors:
-        typer.echo(f"  ! {error}", err=True)
+        _echo(f"  ! {error}", err=True)
 
 
 def main() -> None:

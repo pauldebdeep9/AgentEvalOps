@@ -102,6 +102,11 @@ TEST_PLAN_FILENAME: str = "test_plan.json"
 PLAN_VERSIONS_WITHOUT_CONFIG: tuple[str, ...] = ("1", "2")
 PLAN_VERSION_WITH_CONFIG: str = "3"
 
+#: The formats a bundle may declare when its run registered a plan (R50): no
+#: writer registered one before 0.5, and versions "2" and "3" came with 0.6.
+PLAN_FORMATS: tuple[str, ...] = ("0.5", "0.6")
+PLAN_VERSIONS_FROM_0_6: tuple[str, ...] = ("2", "3")
+
 #: Control coverage (docs/adr/0007 D5) and the evidence report (D7):
 #: required from format 0.6.
 CONTROLS_FILENAME: str = "controls.json"

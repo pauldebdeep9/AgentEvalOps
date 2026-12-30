@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from bundle_inputs import (
+    as_an_older_writer,
     end_states_for,
     minimal_evidence,
     runner_fields,
@@ -162,6 +163,7 @@ def test_0_3_format_bundle_still_validates_without_replay_command_txt(
     # regenerate manifest entries/checksums to match -- same discipline as
     # tests/test_bundle_legacy_compat.py's _write_legacy_bundle.
     (bundle_dir / REPLAY_COMMAND_FILENAME).unlink()
+    as_an_older_writer(bundle_dir, "0.3")
 
     manifest_path = bundle_dir / MANIFEST_FILENAME
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -395,6 +397,7 @@ def test_drift_warning_present_when_git_sha_differs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bundle_dir = _make_bundle(tmp_path)
+    as_an_older_writer(bundle_dir, "0.5")
     # Rewrite metadata.json to claim a different, plausible commit SHA and
     # a clean tree, so the "determinate" branch is reached and a genuine
     # mismatch (not just an inconclusive one) is what gets exercised.
@@ -437,6 +440,7 @@ def test_no_drift_warning_when_sha_matches_and_tree_clean(
     drift warning at all, not even an "inconclusive" one.
     """
     bundle_dir = _make_bundle(tmp_path, dirname="clean-match-bundle")
+    as_an_older_writer(bundle_dir, "0.5")
     meta_path = bundle_dir / "metadata.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     meta["git_sha"] = "a" * 40

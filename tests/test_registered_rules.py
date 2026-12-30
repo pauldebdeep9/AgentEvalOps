@@ -411,6 +411,51 @@ def test_a_new_plan_relabelled_as_an_older_one_is_refused(
         assert _cli("rescore", "--bundle", bundle).exit_code == 2
 
 
+def test_a_relabelled_plan_is_refused_registered_or_not(
+    tmp_path: Path, reference_bundles: ReferenceBundles
+) -> None:
+    bundle = reference_bundles["seed"].copy(tmp_path / "bundle")
+    _edit_plan(bundle, lambda d: d.update(plan_version="2"))
+    _edit(bundle / "metadata.json", lambda d: d.update(test_plan_sha256=None))
+    _edit(bundle / "controls.json", lambda d: d.update(plan_sha256=None))
+    write_manifest(bundle)
+    (error,) = validate_bundle(bundle).errors
+    assert "plan_version is '2'" in error
+
+
+def test_the_configs_bytes_are_hashed_line_ends_and_all(
+    tmp_path: Path, reference_bundles: ReferenceBundles
+) -> None:
+    bundle = reference_bundles["toy"].copy(tmp_path / "bundle")
+    config = bundle / "config.json"
+    config.write_bytes(config.read_bytes().replace(b"\n", b"\r\n"))
+    write_manifest(bundle)
+    (error,) = validate_bundle(bundle).errors
+    assert NOT_REGISTERED in error
+
+
+def test_a_plan_no_run_registered_must_record_the_config_too(
+    tmp_path: Path, reference_bundles: ReferenceBundles
+) -> None:
+    bundle = reference_bundles["seed"].copy(tmp_path / "bundle")
+    _edit_plan(bundle, lambda d: d.pop("config_sha256"))
+    _edit(bundle / "metadata.json", lambda d: d.update(test_plan_sha256=None))
+    _edit(bundle / "controls.json", lambda d: d.update(plan_sha256=None))
+    write_manifest(bundle)
+    (error,) = validate_bundle(bundle).errors
+    assert "records no config_sha256" in error
+
+
+def test_a_hash_given_does_not_excuse_a_plan_version_nobody_reads(
+    tmp_path: Path, reference_bundles: ReferenceBundles
+) -> None:
+    bundle = reference_bundles["seed"].copy(tmp_path / "bundle")
+    _edit_plan(bundle, lambda d: d.update(plan_version="4"))
+    given = _sha(bundle / "test_plan.json")
+    (error,) = validate_bundle(bundle, plan_sha256=given).errors
+    assert "is not one this code reads" in error
+
+
 def test_an_older_writers_plan_is_read_as_before_whatever_it_carries(
     denied: Path, tmp_path: Path
 ) -> None:

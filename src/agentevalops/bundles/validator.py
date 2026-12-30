@@ -17,6 +17,8 @@ bundle (docs/adr/0003-replay-semantics.md, Q1).
     of non-empty lines in ``traces.jsonl``.
 11. The manifest ``required_files`` list agrees with the version-aware
     canonical set.
+    Before it, 10b: the registered plan, its hash, the configuration it
+    registers (R47) and the format it allows the bundle to declare (R50).
 12. Cross-file consistency (``LocalReplayVerifier``, folded in rather than
     exposed as a parallel ``replay`` check -- ADR-0003 Q1/D2): does
     ``metadata.json``'s ``run_id`` agree with ``summary.json``'s, do
@@ -47,7 +49,9 @@ from agentevalops.bundles.constants import (
     MANIFEST_FILENAME,
     MANIFEST_SIGNATURE_FILENAME,
     PACKAGE_HASH_FROM,
+    PLAN_FORMATS,
     PLAN_VERSION_WITH_CONFIG,
+    PLAN_VERSIONS_FROM_0_6,
     PLAN_VERSIONS_WITHOUT_CONFIG,
     TEST_PLAN_FILENAME,
     TOOL_CALLS_FILENAME,
@@ -185,6 +189,27 @@ def _config_check(
     return []
 
 
+def _format_check(plan_path: Path, declared: object) -> list[str]:
+    """R50: a plan the run registered belongs to the format that wrote it.
+    The declared format chooses which checks run, so a bundle that declares
+    an older one than its plan allows would switch the newer ones off.
+
+    The plan is read here, on its own, as ``_config_check`` reads it."""
+    try:
+        plan = parse_json(read_text(plan_path), TEST_PLAN_FILENAME)
+    except (ValueError, OSError):
+        return []  # check 8 reports a plan that cannot be read
+    version = plan.get("plan_version") if isinstance(plan, dict) else None
+    allowed = ("0.6",) if version in PLAN_VERSIONS_FROM_0_6 else PLAN_FORMATS
+    if declared in allowed:
+        return []
+    return [
+        f"{MANIFEST_FILENAME} declares bundle_format_version {declared!r}, but the "
+        f"run registered a plan of version {version!r}, which only a bundle of "
+        f"format {' or '.join(allowed)} holds"
+    ]
+
+
 def _points_at(ref: Any, lines: list[dict[str, Any]]) -> bool:
     if not isinstance(ref, dict) or ref.get("stream") != "end_states":
         return False
@@ -261,6 +286,14 @@ class BundleValidationResult:
     #: rescore holds the refs among the deciding fields by the marker alone.
     #: ``None`` when metadata.json does not parse as an object.
     refs_era: str | None = None
+    #: R50: the hash given as ``plan_sha256``, when ``test_plan.json`` hashes
+    #: to it. ``None`` when none was given or the plan is another.
+    plan_sha256: str | None = None
+
+
+def plan_checked_line(sha256: str) -> str:
+    """What every command prints when the plan hash it was given matched."""
+    return f"Plan checked from outside the bundle: sha256 {sha256}, the one given"
 
 
 def _typed(loaded: LoadedBundle, *, trace_events: bool) -> list[str]:
@@ -489,6 +522,7 @@ def validate_bundle(
     bundle_git_dirty: bool | None = None
     bundle_package_sha: str | None = None
     registered_plan_sha: str | None = None
+    plan_checked: str | None = None
     refs_era: str | None = None
 
     # ------------------------------------------------------------------ #
@@ -821,6 +855,10 @@ def validate_bundle(
                 f"{TEST_PLAN_FILENAME} is not the plan whose sha256 was given: "
                 f"expected {plan_sha256}, the bundle's {found}",
             )
+        else:
+            plan_checked = plan_sha256
+    if registered_plan_sha is not None and plan_path.exists():
+        errors.extend(_format_check(plan_path, fmt_version))
     if plan_path.exists():
         errors.extend(
             _config_check(
@@ -978,4 +1016,5 @@ def validate_bundle(
         policy_verdict=policy_verdict,
         signer=signer,
         refs_era=refs_era,
+        plan_sha256=plan_checked,
     )

@@ -62,7 +62,11 @@ from agentevalops.bundles.serializers import (
     load_trace_event,
     parse_json,
 )
-from agentevalops.bundles.validator import validate_bundle
+from agentevalops.bundles.validator import (
+    BundleValidationResult,
+    plan_checked_line,
+    validate_bundle,
+)
 from agentevalops.bundles.writer import BundleStamp, render_bundle
 from agentevalops.catalogue import Catalogue, load_catalogue
 from agentevalops.core.errors import ConfigurationError
@@ -149,6 +153,9 @@ DERIVED_STOPS = frozenset({"infrastructure"})
 class RescoreError(Exception):
     """The bundle cannot be rescored (exit 2); the message says why."""
 
+    #: R50: the plan hash given, when the bundle's plan matched it.
+    plan_sha256: str | None = None
+
 
 @dataclass(frozen=True)
 class ProvenanceItem:
@@ -201,6 +208,8 @@ class Rescore:
     refs_era: str
     without_a_row: tuple[ControlsWithoutARow, ...]
     files: dict[str, bytes] = field(repr=False)
+    #: R50: the plan hash given, which the bundle's plan matched.
+    plan_sha256: str | None = None
 
     @property
     def code_changed(self) -> bool:
@@ -227,6 +236,16 @@ def rescore(bundle: Path, *, plan_sha256: str | None = None) -> Rescore:
     cannot be rescored, for whatever reason: nothing after validation ends
     in any other exception."""
     validation = validate_bundle(bundle, plan_sha256=plan_sha256)
+    try:
+        result = _validated(bundle, validation)
+    except RescoreError as exc:
+        exc.plan_sha256 = validation.plan_sha256
+        raise
+    return dataclasses.replace(result, plan_sha256=validation.plan_sha256)
+
+
+def _validated(bundle: Path, validation: BundleValidationResult) -> Rescore:
+    """The rescore of a bundle that validation has read."""
     if not validation.valid:
         raise RescoreError(
             f"the bundle does not validate ({len(validation.errors)} error(s)); "
@@ -936,6 +955,8 @@ def render_text(result: Rescore) -> str:
                 f"  {item.name:22s} differs: recorded {_show(item.recorded)}, "
                 f"running {_show(item.running)}"
             )
+    if result.plan_sha256 is not None:
+        lines.append(plan_checked_line(result.plan_sha256))
     lines.append(f"Refs:    {printable(result.refs_era)}")
     lines.append(verdict_line(result))
     lines += [
@@ -1022,15 +1043,25 @@ def to_json(result: Rescore) -> dict[str, Any]:
         ],
         "files_differing": list(result.differing_files),
         "carried": list(result.carried),
+        **_given(result.plan_sha256),
     }
 
 
-def cannot_json(bundle: Path, reason: str) -> dict[str, Any]:
-    """The machine-readable result when the bundle cannot be rescored."""
+def _given(plan_sha256: str | None) -> dict[str, str]:
+    """``--json``'s key for the plan hash given (R50); none without one."""
+    return {} if plan_sha256 is None else {"plan_sha256_given": plan_sha256}
+
+
+def cannot_json(
+    bundle: Path, reason: str, plan_sha256: str | None = None
+) -> dict[str, Any]:
+    """The machine-readable result when the bundle cannot be rescored, with
+    the plan hash that was given, whether or not the plan matched it."""
     return {
         "outcome": "CANNOT_RESCORE",
         "exit_code": EXIT_CANNOT_RESCORE,
         "layer": LAYER,
         "bundle": str(bundle),
         "reason": reason,
+        **_given(plan_sha256),
     }

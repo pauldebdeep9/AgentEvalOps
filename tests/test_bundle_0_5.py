@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bundle_inputs import minimal_evidence, runner_fields
+from bundle_inputs import as_an_older_writer, minimal_evidence, runner_fields
 
 from agentevalops.agents.mock_runner import MockAgentRunner
 from agentevalops.benchmarks.toy.adapter import ToyBenchmarkAdapter
@@ -166,6 +166,7 @@ def test_0_4_bundle_without_the_harness_streams_still_validates(
     for name in (TOOL_CALLS_FILENAME, END_STATES_FILENAME):
         (out / name).unlink()
     write_manifest(out)
+    as_an_older_writer(out, "0.4")
     manifest = json.loads((out / MANIFEST_FILENAME).read_text())
     manifest["bundle_format_version"] = "0.4"
     manifest["required_files"] = list(required_files_for_version("0.4"))

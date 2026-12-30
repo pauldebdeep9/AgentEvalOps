@@ -16,6 +16,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agentevalops.bundles.constants import (
+    MANIFEST_FILENAME,
+    required_files_for_version,
+)
 from agentevalops.catalogue import load_catalogue
 from agentevalops.core.schemas import (
     EndStateRecord,
@@ -68,6 +72,36 @@ def reregister(bundle: Path) -> str:
         assert before in text, name
         path.write_text(text.replace(before, after), encoding="utf-8")
     return after
+
+
+def as_an_older_writer(bundle: Path, version: str) -> None:
+    """Take from a newly written *bundle* the files format *version* did not
+    have, and the plan's registration with every line that names it (R50: a
+    registered plan of version "3" is only in a 0.6 bundle). Fields added to
+    the files that stay are kept: validation reads them as extras. The
+    manifest's entries follow; the format it declares is the caller's."""
+    manifest_path = bundle / MANIFEST_FILENAME
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    meta = json.loads((bundle / "metadata.json").read_text("utf-8"))
+    registered = meta.pop("test_plan_sha256")
+    (bundle / "metadata.json").write_text(json.dumps(meta, indent=2), "utf-8")
+    command = bundle / "replay_command.txt"
+    if command.exists():
+        lines = command.read_text("utf-8").split("\n")
+        command.write_text("\n".join(x for x in lines if registered not in x), "utf-8")
+    keep = {*required_files_for_version(version), MANIFEST_FILENAME}
+    for path in list(bundle.iterdir()):
+        if path.name not in keep:
+            path.unlink()
+            manifest["files"].pop(path.name, None)
+    for name in ("metadata.json", "replay_command.txt"):
+        if name in manifest["files"] and (bundle / name).exists():
+            data = (bundle / name).read_bytes()
+            manifest["files"][name] = {
+                "size_bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+    manifest_path.write_text(json.dumps(manifest, indent=2), "utf-8")
 
 
 def end_states_for(summary: RunSummary) -> list[EndStateRecord]:

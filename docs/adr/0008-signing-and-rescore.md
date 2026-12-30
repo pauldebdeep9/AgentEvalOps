@@ -309,6 +309,43 @@ build adds to the text:
      bundle, as R42 reads one without `refs_version`: with the recorded
      package hash edited too it is `CODE_CHANGED` at rescore, and only a
      signature or the plan hash shows it.
+- **Amended 2026-12-30 (R50; owner): the plan also fixes the format a bundle
+  may declare.** The format `manifest.json` declares chooses which checks
+  run. A new bundle whose summary was edited to all passed, relabelled as
+  format 0.1 to 0.5, validated and passed the gate, with the registered plan
+  hash given too.
+  1. **A registered plan of version "2" or "3" is only in a 0.6 bundle, and
+     a registered plan of any version only in a 0.5 or 0.6 one.** Anything
+     else is an error of `validate-bundle`, whether or not a hash is given,
+     so `gate` and `rescore` go no further. No older bundle is affected: no
+     writer registered a plan before 0.5, and version "2" came with 0.6. A
+     plan that no run registered is noted, as before, and cannot be gated.
+  2. **With nothing given, one relabel is left**: the plan's version can be
+     edited too. Relabelled as version "1", its hash put right, in a bundle
+     that declares 0.5, holds no `controls.json` or `evidence_report.md` and
+     does not name the running code, it validates, and the gate judges the
+     edited summary. The plan hash or a signature shows it. Decision 9's
+     rewrites are untouched by this.
+  3. **A bundle older than 0.6 cannot be rescored**, so its gate verdict
+     rests on totals by category that nothing derives again, the plan hash
+     given or not.
+  4. **`gate` and `validate-bundle` print a bundle's text escaped**, its
+     path included, as `rescore`'s result is printed: a line break in a run
+     id no longer prints a line that reads as the verdict. What does not
+     print, by Python's `str.isprintable`, is escaped, and that includes
+     spaces and joiners some honest text uses (U+00A0, U+3000, U+200C,
+     U+200D): accepted by the owner, for one rule in all three commands.
+     Ordinary spaces are kept, so a text padded to the terminal's
+     width can still wrap onto a row of its own; the exit code and the last
+     line are the command's.
+  5. **The commands say when the plan was checked from outside.** Given
+     `--plan-sha256` and a plan that matches it, each of the three prints
+     one line with the whole hash, also when it then refuses the bundle for
+     another reason, once `manifest.json` can be read. The line speaks of
+     the plan file only: a bundle that registers no plan can validate beside
+     it, with its warning, and `gate` and `rescore` refuse that bundle.
+     `rescore --json` records the hash that was given as
+     `plan_sha256_given`, whether or not the plan matched.
 - **Reviewed before it landed.** Four independent reviewers read the
   rescore slice through four lenses; one-line mutations of its rules showed
   ten of twelve surviving the first tests. Every confirmed finding was

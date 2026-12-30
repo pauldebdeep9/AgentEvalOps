@@ -25,6 +25,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   threshold but fails its policy, its cost ceiling included, was
   `GATE: PASS` and is now `GATE: FAIL`. `gate` prints a `Policy:` line for
   every bundle; under an older plan the verdict is shown and does not gate.
+- **The commands say when the plan was checked from outside** (2026-12-30;
+  R50): given `--plan-sha256` and a plan that matches, `validate-bundle`,
+  `gate` and `rescore` each print one line with the whole hash, and
+  `rescore --json` records the hash given as `plan_sha256_given`. Without
+  the option nothing changes.
 - **Triage, `agentevalops triage`** (2026-11-09; R38 complete: `dad2c25`,
   `102c484`, `dc46670` and the close-out, each green on CI and Package).
   Walks a seeded sample of a bundle's task runs -- every failed run and a
@@ -164,6 +169,18 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **A bundle cannot declare an older format than its registered plan allows**
+  (2026-12-30; R50). A registered plan of version 2 or 3 is only in a 0.6
+  bundle, and one of any version only in a 0.5 or 0.6 one; anything else
+  fails `validate-bundle`, so `gate` and `rescore` refuse it. Before, a new
+  bundle relabelled as an older format escaped the newer checks and could
+  pass the gate with its summary edited. Bundles written at an older format
+  are not affected.
+- **`gate` and `validate-bundle` print a bundle's own text and path
+  escaped** (2026-12-30; R50), as `rescore` prints its result: a line break
+  in a run id cannot print a line of its own. A run id or path that holds a
+  no-break space or a joiner, which Python does not call printable, is
+  printed escaped too.
 - **A line separator in a record, or a closed pipe, never costs a run its
   result** (2026-12-30; R48, `36b6e02`, green on CI and
   Package; ADR-0008 as amended). A run whose agent sent

@@ -22,6 +22,9 @@ configuration.**
 4. **The plan can be checked from outside the bundle.** `run` prints its
    whole sha256 at registration, and `validate-bundle`, `gate` and
    `rescore` take it as `--plan-sha256` (ADR-0008 decision 9, as amended).
+5. **A registered plan belongs to the format that wrote it** (R50): versions
+   "2" and "3" only to 0.6, any version only to 0.5 or 0.6 (ADR-0008, as
+   amended).
 
 **R28 (b2) built — 2026-11-02** (`9161d38`, `ba52628`, `3a2d0bc`; ROADMAP
 R28 met). The 0.6 bump reached `main` as one squashed commit (40 files).

@@ -133,7 +133,11 @@ older ones, the current checkout against the recorded `git_sha` -- and a
 `manifest.json.sig` is noted as present but not verified unless
 `--allowed-signers` is given. Neither ever fails the bundle. With
 `--plan-sha256`, a bundle whose plan is any other one fails ([A bundle you
-did not write](#a-bundle-you-did-not-write)). Checksums
+did not write](#a-bundle-you-did-not-write)). A bundle whose run registered
+a plan of version 2 or 3 must declare format 0.6, and one with a registered
+plan of any version 0.5 or 0.6. `validate-bundle` and `gate` print the
+bundle's own text with every character that does not print escaped (a line
+break as `\n`, a no-break space as `\xa0`). Checksums
 detect tampering and corruption; they are not a signature.
 
 ## Signing a bundle
@@ -212,7 +216,20 @@ agentevalops gate            --bundle theirs --plan-sha256 $PLAN --require-signa
 A bundle whose `test_plan.json` hashes to anything else fails
 `validate-bundle` (exit 1), cannot be judged by `gate` (2) and cannot be
 rescored (2; `--json` is still written). Case does not matter; a value that
-is not 64 hex characters is a usage error (2).
+is not 64 hex characters is a usage error (2). When the plan is the one you
+were given, and `manifest.json` can be read, each command prints a line that
+says so, with the whole hash:
+
+```text
+Plan checked from outside the bundle: sha256 <the 64 hex characters>, the one given
+```
+
+Without that line nothing outside the bundle vouched for its plan. The
+`verified` on `gate`'s `Plan:` line only means the plan matches the hash the
+bundle itself records. The line speaks of the plan file, not of the run: a
+bundle that no longer records that its run registered the plan can still
+pass `validate-bundle`, with a warning, and `gate` and `rescore` then refuse
+it. So do not stop at `validate-bundle`.
 
 **What the plan hash covers.** The plan, and through its `config_sha256`
 (version 3) the configuration: the selection, the thresholds, the seeds,
@@ -222,6 +239,19 @@ from it. Someone can rewrite `traces.jsonl`, `tool_calls.jsonl` and
 `end_states.jsonl` under the same plan, consistently, and only a signature
 made when the bundle was written shows it. Nor does it say when the plan
 was registered: only that it is the plan whose hash you hold.
+
+**The plan also fixes the format a bundle may declare.** The declared format
+chooses which checks run, so a bundle whose run registered a plan is refused
+when it calls itself an older format than that plan's. With no hash given
+that can still be got round: the plan's version is in the bundle and can be
+edited too, and a new bundle rewritten as a version 1 plan in format 0.5
+validates and is judged by `gate`. With the plan hash given, all three
+commands refuse it.
+
+**A bundle older than format 0.6 cannot be rescored**, so step 3 is not open
+to you: its `gate` verdict rests on the totals by category in `summary.json`,
+which nothing derives again, whatever hash you were given. The `Format:` line of
+`validate-bundle` says which format it declares.
 
 ## Rescoring a bundle
 
@@ -294,7 +324,8 @@ records.
 `--json FILE` writes the result as JSON: the outcome, the provenance
 comparison, every difference and the ids of the controls shown without
 deciding (`controls_without_a_row`, by catalogue file), and the reason when
-the bundle cannot be rescored. `--output DIR` writes the recomputed content
+the bundle cannot be rescored; with `--plan-sha256`, also the hash you gave
+(`plan_sha256_given`), whether or not the plan matched it. `--output DIR` writes the recomputed content
 files into a new or empty folder, for diffing by hand; it is not a bundle
 (no plan, no manifest). Neither may be inside the bundle, by any spelling or link. A
 bundle written by a later commit than the one installed, or rescored after
