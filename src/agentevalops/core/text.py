@@ -33,8 +33,10 @@ def well_formed(value: T) -> T:
 
     Applying it twice changes nothing, and a value with no surrogate is
     returned as it is, the same object. The value given is never changed.
+    A container held in many places, or by itself, as a YAML alias can make
+    one, is gone through once and stays shared (R48).
     """
-    return cast(T, _repaired(value))
+    return cast(T, _repaired(value, {}) if _holds_one(value) else value)
 
 
 def _character(match: re.Match[str]) -> str:
@@ -45,29 +47,46 @@ def _character(match: re.Match[str]) -> str:
     return chr(0x10000 + (high << 10) + low)
 
 
-def _repaired(value: Any) -> Any:
+def _holds_one(value: Any) -> bool:
+    """Whether any string in *value* holds a surrogate."""
+    waiting, seen = [value], set()
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, str):
+            if _PAIR_OR_HALF.search(item) is not None:
+                return True
+        elif isinstance(item, (dict, list, tuple)) and id(item) not in seen:
+            seen.add(id(item))
+            waiting.extend(item)
+            if isinstance(item, dict):
+                waiting.extend(item.values())
+    return False
+
+
+def _repaired(value: Any, done: dict[int, Any]) -> Any:
     # Plain loops, one frame per level: never a shallower limit on nesting
-    # than ``to_jsonable`` already has.
+    # than ``to_jsonable`` already has. *done* holds each container's copy
+    # by the container's id; a dict's or a list's is there before it is
+    # filled, so one that holds itself ends. A tuple can hold itself only
+    # through one of those.
     if isinstance(value, str):
-        if _PAIR_OR_HALF.search(value) is None:
-            return value
         return _PAIR_OR_HALF.sub(_character, value)
+    if id(value) in done:
+        return done[id(value)]
     if isinstance(value, dict):
         entries: dict[Any, Any] = {}
-        changed = False
+        done[id(value)] = entries
         for key, item in value.items():
-            new_key, new_item = _repaired(key), _repaired(item)
-            changed = changed or new_key is not key or new_item is not item
-            entries[new_key] = new_item
-        return entries if changed else value
-    if isinstance(value, (list, tuple)):
-        items = []
-        changed = False
+            entries[_repaired(key, done)] = _repaired(item, done)
+        return entries
+    if isinstance(value, list):
+        items: list[Any] = []
+        done[id(value)] = items
         for item in value:
-            new_item = _repaired(item)
-            changed = changed or new_item is not item
-            items.append(new_item)
-        if not changed:
-            return value
-        return tuple(items) if isinstance(value, tuple) else items
+            items.append(_repaired(item, done))
+        return items
+    if isinstance(value, tuple):
+        copy = tuple([_repaired(item, done) for item in value])
+        done[id(value)] = copy
+        return copy
     return value

@@ -365,8 +365,14 @@ def load_run_config(path: Path) -> LoadedRunConfig:
     # ------------------------------------------------------------------
     # run_config
     # ------------------------------------------------------------------
+    run_id = str(raw.get("run_id", "unnamed-run"))
+    if not run_id:
+        # A bundle with no run id does not validate (R48): refused before a
+        # task runs, not after all of them have.
+        raise ConfigurationError("run_id must not be empty")
+
     run_config = RunConfig(
-        run_id=RunId(str(raw.get("run_id", "unnamed-run"))),
+        run_id=RunId(run_id),
         agent_id=AgentId(str(raw.get("agent_id", "mock-agent-v1"))),
         backend_id=BackendId(backend_id_str),
         max_concurrent_tasks=_as_int(

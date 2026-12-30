@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
@@ -21,6 +23,10 @@ app = typer.Typer(
     help="AgentEvalOps — local-first agent evaluation platform.",
     no_args_is_help=True,
 )
+
+#: What printing raises when the stream cannot take the text: a pipe whose
+#: reader has gone, a closed file, a character the terminal's encoding lacks.
+_PRINT_FAILURES = (OSError, ValueError)
 
 
 @app.command()
@@ -197,18 +203,22 @@ def run(
                     err=True,
                 )
                 raise typer.Exit(code=1)
-            if plan.declared:
-                typer.echo(
-                    f"Test plan registered: {output / TEST_PLAN_FILENAME} "
-                    f"(sha256 {plan_sha256[:12]}...); {len(plan.selected)} of "
-                    f"{len(plan.selected) + len(plan.excluded)} scenarios selected"
-                )
-            else:
-                typer.echo(
-                    f"Test plan registered: {output / TEST_PLAN_FILENAME} "
-                    f"(sha256 {plan_sha256[:12]}...); no system declared, "
-                    f"{len(plan.selected)} tasks"
-                )
+            # R48: a reader already gone does not stop the run; its bundle
+            # is written before the outcome is printed.
+            with contextlib.suppress(*_PRINT_FAILURES):
+                if plan.declared:
+                    typer.echo(
+                        f"Test plan registered: {output / TEST_PLAN_FILENAME} "
+                        f"(sha256 {plan_sha256[:12]}...); {len(plan.selected)} of "
+                        f"{len(plan.selected) + len(plan.excluded)} scenarios "
+                        "selected"
+                    )
+                else:
+                    typer.echo(
+                        f"Test plan registered: {output / TEST_PLAN_FILENAME} "
+                        f"(sha256 {plan_sha256[:12]}...); no system declared, "
+                        f"{len(plan.selected)} tasks"
+                    )
         # Streams traces to <output>/traces.jsonl as they happen, so a hard
         # kill mid-run still leaves a readable (unsealed) partial trace even
         # if the best-effort write below can't run at all (e.g. SIGKILL).
@@ -235,6 +245,27 @@ def run(
         policy_checker=policy_checker,
         policy_spec=loaded.policy_spec,
     )
+
+    def _finish(
+        summary: RunSummary,
+        status: Literal["sealed", "interrupted", "partial"],
+        all_events: list[TraceEvent],
+        say: Callable[[], None],
+    ) -> None:
+        """Write the bundle, then *say* the outcome, then where the bundle
+        is (R48): a reader that closes the pipe early, or any other failure
+        to print, finds the bundle already written. If the write fails, the
+        outcome is still said, and the write's failure is what is raised."""
+        try:
+            _write_bundle(summary, status, all_events)
+        except BaseException:
+            with contextlib.suppress(*_PRINT_FAILURES):
+                say()
+            raise
+        say()
+        if output is not None:
+            suffix = "" if status == "sealed" else f" (status: {status})"
+            typer.echo(f"Bundle written to: {output.resolve()}{suffix}")
 
     def _write_bundle(
         summary: RunSummary,
@@ -284,8 +315,6 @@ def run(
             ),
             evaluators=loaded.evaluators,
         )
-        suffix = "" if status == "sealed" else f" (status: {status})"
-        typer.echo(f"Bundle written to: {output.resolve()}{suffix}")
 
     def _degraded_summary() -> tuple[RunSummary, list[TraceEvent]]:
         """Best-effort RunSummary for a run that didn't return one.
@@ -309,12 +338,25 @@ def run(
             events,
         )
 
+    def _finish_failed(kind: str, exc: Exception) -> None:
+        degraded, events = _degraded_summary()
+        _finish(
+            degraded,
+            "partial",
+            events,
+            lambda: typer.echo(f"{kind}: {well_formed(str(exc))}", err=True),
+        )
+
     try:
         summary: RunSummary = asyncio.run(orchestrator.run())
     except (KeyboardInterrupt, asyncio.CancelledError):
         degraded, events = _degraded_summary()
-        typer.echo("Run interrupted.", err=True)
-        _write_bundle(degraded, "interrupted", events)
+        _finish(
+            degraded,
+            "interrupted",
+            events,
+            lambda: typer.echo("Run interrupted.", err=True),
+        )
         raise typer.Exit(code=130)
     except ConfigurationError as exc:
         # Reachable only for a ConfigurationError raised outside a single
@@ -323,27 +365,25 @@ def run(
         # now caught per task by the orchestrator and comes back as a
         # normal summary with the affected task(s) not-evaluated, not a
         # raise reaching here.
-        degraded, events = _degraded_summary()
-        typer.echo(f"Configuration error: {well_formed(str(exc))}", err=True)
-        _write_bundle(degraded, "partial", events)
+        _finish_failed("Configuration error", exc)
         raise typer.Exit(code=1)
     except InfrastructureError as exc:
         # Same reasoning as ConfigurationError above -- a runner's own
         # infrastructure failure no longer reaches here; this remains a
         # defensive backstop for an InfrastructureError raised elsewhere in
         # the orchestration loop.
-        degraded, events = _degraded_summary()
-        typer.echo(f"Infrastructure error: {well_formed(str(exc))}", err=True)
-        _write_bundle(degraded, "partial", events)
+        _finish_failed("Infrastructure error", exc)
         raise typer.Exit(code=1)
     except Exception as exc:  # noqa: BLE001 - last-resort finalize, see docs/adr/0002
-        degraded, events = _degraded_summary()
-        typer.echo(f"Unexpected error: {well_formed(str(exc))}", err=True)
-        _write_bundle(degraded, "partial", events)
+        _finish_failed("Unexpected error", exc)
         raise typer.Exit(code=1)
 
-    _print_summary(summary, _categories(scenario_info))
-    _write_bundle(summary, "sealed", store.events(loaded.run_config.run_id))
+    _finish(
+        summary,
+        "sealed",
+        store.events(loaded.run_config.run_id),
+        lambda: _print_summary(summary, _categories(scenario_info)),
+    )
 
 
 def _build_runner(loaded: LoadedRunConfig, benchmark: Any = None) -> Any:

@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from agentevalops.bundles.serializers import json_text
+from agentevalops.bundles.serializers import LoadError, json_text, record_lines
 from agentevalops.core.text import well_formed
 
 __all__ = [
@@ -154,10 +154,12 @@ def load_annotations(bundle: Path, run_id: str) -> dict[tuple[str, int], Annotat
     path = sidecar_path(bundle)
     if not path.exists():
         return {}
+    try:
+        lines = record_lines(path)
+    except LoadError as exc:
+        raise TriageError(str(exc)) from None
     annotations: dict[tuple[str, int], Annotation] = {}
-    for number, line in enumerate(path.read_text("utf-8").splitlines(), start=1):
-        if not line.strip():
-            continue
+    for number, line in lines:
         where = f"{path.name} line {number}"
         try:
             data = json.loads(line)

@@ -65,6 +65,7 @@ from agentevalops.bundles.serializers import (
     load_run_config,
     parse_json,
     read_text,
+    record_lines,
 )
 from agentevalops.bundles.signing import Signer, SigningError, verify_manifest
 from agentevalops.bundles.writer import _GIT_SHA_UNAVAILABLE, _capture_git_provenance
@@ -278,10 +279,9 @@ def _record_lines(path: Path) -> list[int]:
     """The line numbers of *path*'s non-empty lines -- what the reader
     loads, in order."""
     try:
-        text = read_text(path)
+        return [n for n, _ in record_lines(path)]
     except (OSError, LoadError):
         return []
-    return [n for n, line in enumerate(text.splitlines(), start=1) if line.strip()]
 
 
 def _run(row: dict[str, Any]) -> str:
@@ -599,13 +599,9 @@ def validate_bundle(
     trace_line_count = 0
     if traces_path.exists():
         try:
-            text = read_text(traces_path)
-            for lineno, raw_line in enumerate(text.splitlines(), start=1):
-                stripped = raw_line.strip()
-                if not stripped:
-                    continue
+            for lineno, line in record_lines(traces_path):
                 try:
-                    obj = parse_json(stripped, f"traces.jsonl line {lineno}")
+                    obj = parse_json(line, f"traces.jsonl line {lineno}")
                     if not isinstance(obj, dict):
                         errors.append(
                             f"traces.jsonl line {lineno}: expected a JSON object"
@@ -631,20 +627,16 @@ def validate_bundle(
         if not stream_path.exists():
             continue
         try:
-            lines = read_text(stream_path).splitlines()
+            lines = record_lines(stream_path)
         except LoadError as exc:
             errors.append(str(exc))
             continue
         except OSError as exc:
             errors.append(f"Cannot read {stream}: {exc}")
             continue
-        for lineno, raw_line in enumerate(lines, start=1):
-            if not raw_line.strip():
-                continue
+        for lineno, line in lines:
             try:
-                if not isinstance(
-                    parse_json(raw_line, f"{stream} line {lineno}"), dict
-                ):
+                if not isinstance(parse_json(line, f"{stream} line {lineno}"), dict):
                     errors.append(f"{stream} line {lineno}: expected a JSON object")
             except LoadError as exc:
                 errors.append(str(exc))

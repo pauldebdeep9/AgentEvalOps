@@ -5,12 +5,13 @@ The docs/imda-alignment.md §12 standard, applied to the control catalogue
 every control and every principle label is checked (docs/adr/0007 D10) --
 not a source's title and publisher, which cite the document by its own
 name. The source PDFs are never committed, so this is a dev script, not a
-test, and CI cannot run it:
+test, and CI cannot run it. They can be in any folder outside the repo, and a
+temporary one is fine, because the script knows each by its sha256:
 
     $ENV/bin/python scripts/check_catalogue_ip.py \\
-        ~/Documents/aeo-sources/mgf-for-agentic-ai.pdf \\
-        ~/Documents/aeo-sources/starter-kit-llm-testing.pdf \\
-        ~/Documents/aeo-sources/aivtf-2025.pdf
+        <folder>/mgf-for-agentic-ai.pdf \\
+        <folder>/starter-kit-llm-testing.pdf \\
+        <folder>/aivtf-2025.pdf
 
 Each PDF is named with the catalogue source whose sha256 it matches, or
 flagged if it matches none. ``--extra FILE`` also checks each non-empty

@@ -79,3 +79,38 @@ def test_other_values_pass_through() -> None:
     for value in (None, 1, 1.5, True, b"\xed\xa0\xbd", marker):
         assert well_formed(value) is value
     assert well_formed({1: "\ud83d", ("\ud83d",): 2}) == {1: MARK, (MARK,): 2}
+
+
+def test_a_container_that_holds_itself_ends() -> None:
+    """A YAML alias can make one (R48): it used to end in a RecursionError."""
+    plain: list[Any] = ["a"]
+    plain.append(plain)
+    assert well_formed(plain) is plain
+
+    inner: dict[str, Any] = {"\ud83d": "\ud83d"}
+    value: list[Any] = [inner, (inner,)]
+    inner["all"] = value
+    inner["pair"] = (value, 1)
+    out = well_formed(value)
+    assert out is not value
+    assert out[0][MARK] == MARK
+    assert out[0]["all"] is out
+    assert out[0]["pair"] == (out, 1)
+    assert out[1][0] is out[0]
+    assert "\ud83d" in inner
+
+
+@pytest.mark.parametrize("text", ["a", "\ud83d"])
+@pytest.mark.parametrize("kind", [list, tuple, dict])
+def test_a_shared_container_is_gone_through_once(kind: Any, text: str) -> None:
+    """Forty levels of two references each: 2**40 visits, or forty."""
+    value: Any = text
+    for _ in range(40):
+        value = {"a": value, "b": value} if kind is dict else kind([value, value])
+    out = well_formed(value)
+    keys = ("a", "b") if kind is dict else (0, 1)
+    for _ in range(40):
+        assert out[keys[0]] is out[keys[1]]
+        assert isinstance(out, kind)
+        out = out[keys[0]]
+    assert out == well_formed(text)

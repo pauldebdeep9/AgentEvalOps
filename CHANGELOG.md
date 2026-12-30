@@ -148,6 +148,19 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **A line separator in a record, or a closed pipe, never costs a run its
+  result** (2026-12-30; R48; ADR-0008 as amended). A run whose agent sent
+  U+0085, U+2028 or U+2029 sealed, exited 0, and left a bundle that
+  `validate-bundle` refused: the readers split the JSONL files at those
+  characters too. The records of a `.jsonl` file are now separated by `"\n"`
+  and by nothing else, for every reader, the triage sidecar's included.
+  Bundles already written this way now validate; a file whose records are
+  separated by anything else no longer does. And `run` writes the bundle
+  before it prints the outcome, so `agentevalops run ... | head -1` leaves a
+  sealed bundle, where it left only the plan and the trace. Two more, from
+  the review: a config whose YAML alias holds itself no longer ends in a
+  traceback, and an empty `run_id` is refused before any task runs, where it
+  sealed a bundle that did not validate. No format change.
 - **A lone surrogate never loses a run or a result** (2026-12-30; R46,
   `3058623`, `4962a67`, green on CI and Package; ADR-0006 D4 and ADR-0008 as amended). Half of a UTF-16 pair in an agent's
   text cannot be written as UTF-8, and one ended `agentevalops run` in a

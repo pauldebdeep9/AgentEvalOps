@@ -66,6 +66,10 @@ limit, which no UTF-8 file can hold; the tool was called with the same
 text the record shows. It can also be a character the agent sent itself:
 the record does not tell the two apart.
 
+Records in a `.jsonl` file are separated by `"\n"` only, so split on `"\n"`,
+not with `splitlines()`, which also breaks at characters a record's own text
+may hold.
+
 Bundles at formats 0.1 to 0.5 are still read and validated; a reader
 treats what they lack as the documented default, and a 0.5 bundle's
 `git_sha` keeps its old meaning, the invocation's checkout.

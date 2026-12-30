@@ -30,7 +30,12 @@ from agentevalops.bundles.constants import (
     peek_declared_format_version,
     required_files_for_version,
 )
-from agentevalops.bundles.serializers import LoadError, parse_json, read_text
+from agentevalops.bundles.serializers import (
+    LoadError,
+    parse_json,
+    read_text,
+    record_lines,
+)
 from agentevalops.core.errors import BundleError
 
 # Backward-compat alias used by tests that imported BUNDLE_FILES from writer.
@@ -268,7 +273,7 @@ class BundleReader:
         """Parse a newline-delimited JSON file; empty lines are skipped."""
         path = self._path / filename
         try:
-            text = read_text(path)
+            lines = record_lines(path)
         except LoadError as exc:
             raise BundleError(str(exc)) from exc
         except OSError as exc:
@@ -277,12 +282,9 @@ class BundleReader:
             ) from exc
 
         results: list[dict[str, Any]] = []
-        for lineno, raw_line in enumerate(text.splitlines(), start=1):
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
+        for lineno, line in lines:
             try:
-                obj = parse_json(stripped, f"{filename} line {lineno}")
+                obj = parse_json(line, f"{filename} line {lineno}")
             except LoadError as exc:
                 raise BundleError(str(exc)) from exc
             except json.JSONDecodeError as exc:

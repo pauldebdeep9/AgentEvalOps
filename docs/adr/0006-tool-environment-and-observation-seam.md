@@ -796,7 +796,8 @@ reproducible without a new protocol.
 
 **D19. Harness data has its own files; no new `TraceEventKind`.**
 - Two new bundle files, one JSON object per line, keyed by `task_id` and
-  `repetition`:
+  `repetition` (amended 2026-12-30, R48: `"\n"` ends a line and nothing else
+  does; ADR-0008, as amended):
   - `tool_calls.jsonl` — every `ToolCallRecord`
   - `end_states.jsonl` — one `EndState` per task run
 - The agent cannot write to them, and `rescore` reads them directly.

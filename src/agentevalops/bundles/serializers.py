@@ -189,15 +189,33 @@ def parse_json(text: str | bytes, where: str) -> Any:
     return document
 
 
+def _not_utf_8(path: Path, exc: UnicodeDecodeError) -> LoadError:
+    return LoadError(f"{path.name} is not UTF-8: {exc.reason} at byte {exc.start}")
+
+
 def read_text(path: Path) -> str:
     """The text of a bundle's file at *path*; a file that is not UTF-8 is a
     ``LoadError`` naming it (R46)."""
     try:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        raise LoadError(
-            f"{path.name} is not UTF-8: {exc.reason} at byte {exc.start}"
-        ) from None
+        raise _not_utf_8(path, exc) from None
+
+
+def record_lines(path: Path) -> list[tuple[int, str]]:
+    """The records of the JSONL file at *path*, each with its line number --
+    the one place such a file is split (R48). ``"\\n"`` separates records and
+    nothing else does: JSON allows no raw line feed inside a string, so a
+    record's own text cannot split it, while U+0085, U+2028 and U+2029 may
+    stand in a string as they are, and ``str.splitlines`` would split there.
+    A line that is empty, or holds only JSON's own whitespace, is no record;
+    the ``"\\r"`` of a ``"\\r\\n"`` is such whitespace. The file is read as
+    bytes: ``read_text`` would turn a lone ``"\\r"`` into a separator."""
+    try:
+        lines = path.read_bytes().decode("utf-8").split("\n")
+    except UnicodeDecodeError as exc:
+        raise _not_utf_8(path, exc) from None
+    return [(n, line) for n, line in enumerate(lines, start=1) if line.strip(" \t\r")]
 
 
 def read_json_file(path: Path) -> Any:

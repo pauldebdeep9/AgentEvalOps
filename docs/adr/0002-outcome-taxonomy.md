@@ -339,7 +339,9 @@ whole investigation started from.
   most infra failures won't need this path at all (they'll come back as a
   normal `RunSummary` with some `INFRA_FAILURE` tasks) — this path only
   remains necessary for `KeyboardInterrupt` and any failure severe enough
-  that the orchestrator itself can't return normally.
+  that the orchestrator itself can't return normally. (Amended 2026-12-30,
+  R48: on every one of these paths the bundle is written before the outcome
+  is printed; ADR-0008, as amended.)
 - `BasicPolicyChecker`'s `WARN` logic (shipped 2026-08-03) is unaffected —
   it already uses `output.success`/trace inspection, not any of these new
   fields, and this ADR confirms (Axis 5) that it should stay exactly that

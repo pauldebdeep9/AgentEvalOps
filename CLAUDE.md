@@ -77,11 +77,11 @@ nor the new one: on 2026-11-01 a docs-only gate reported 70 failures
 because catalogue code was edited while it ran.
 
 **Before any tag:** follow `docs/release-checklist.md`, and run the IP
-script against all three pinned PDFs (in `~/Documents/aeo-sources/`, never
-committed): `$ENV/bin/python scripts/check_catalogue_ip.py
-~/Documents/aeo-sources/mgf-for-agentic-ai.pdf
-~/Documents/aeo-sources/starter-kit-llm-testing.pdf
-~/Documents/aeo-sources/aivtf-2025.pdf` (add `--extra FILE` with a fresh
+script against all three pinned PDFs (never committed; in any folder outside
+the repo, and a temporary one is fine, because the script knows each by its
+sha256): `$ENV/bin/python scripts/check_catalogue_ip.py
+<folder>/mgf-for-agentic-ai.pdf <folder>/starter-kit-llm-testing.pdf
+<folder>/aivtf-2025.pdf` (add `--extra FILE` with a fresh
 seed run's `evidence_report.md` and `report.md` joined into one file:
 `--extra` takes one file, and given twice keeps only the last, which
 silently skips the evidence report and its identifiers). It must name each PDF's

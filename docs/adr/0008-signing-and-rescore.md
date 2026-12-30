@@ -246,6 +246,36 @@ build adds to the text:
   result or the terminal hold; an error before or while writing the result
   is "cannot rescore", never a traceback's exit 1. The decisions are in
   ADR-0006 D4, as amended.
+- **Amended 2026-12-30 (R48; owner): one way to split a JSONL file, and
+  the bundle before the outcome.** Half of "one reading" was still open: the
+  readers split lines with `str.splitlines()`, which also breaks at U+0085,
+  U+2028 and U+2029, and JSON writes those three as they are. A run whose
+  agent sent one sealed and exited 0, and `validate-bundle` then refused the
+  bundle. And `run` printed the outcome before it wrote the bundle, so a
+  reader that closed the pipe early (`| head -1`) cost the run its result.
+  1. **`"\n"` separates a JSONL file's records, and nothing else does.** The
+     bundle reader, `validate-bundle`'s line and count checks and the triage
+     sidecar all split through one function (`record_lines` in
+     `bundles/serializers.py`). A final `"\n"` ends the last record and
+     starts no new one; a line holding only JSON's own white space (space,
+     tab, carriage return) is no record, so `"\r\n"` still reads. The
+     argument: JSON allows no raw line feed inside a string, so a record's
+     own text cannot split it. The tests are the guard, one of them a count
+     of every other way a module splits text into lines.
+  2. **The writers do not change**, so neither does the format (0.6): bundles
+     already written with one of the three now validate. A file whose records
+     are separated by anything else (U+2028, a form feed, a lone carriage
+     return), which `splitlines()` read as several records, is one line that
+     is not one JSON value: a validation error, with no era gate.
+  3. **`run` writes the bundle before it prints anything about the outcome**,
+     sealed, interrupted or partial (ADR-0002's exit paths). What is printed,
+     and its order, stay as they were. If printing fails, the bundle is
+     already written; the command still exits 1. If the write fails, the
+     outcome is printed, then the failure. The line that says the plan is
+     registered comes before the tasks run, and a failure to print that one
+     does not stop the run.
+  4. **A run with no run id does not start.** `run_id: ""` sealed a bundle
+     that `validate-bundle` refuses; it is now a configuration error.
 - **Reviewed before it landed.** Four independent reviewers read the
   rescore slice through four lenses; one-line mutations of its rules showed
   ten of twelve surviving the first tests. Every confirmed finding was
