@@ -24,7 +24,7 @@ point at a different interpreter than the one the project is installed into.
 | Import layer contracts | `$ENV/bin/lint-imports` — **only the console script works.** `python -m importlinter.cli lint-imports` exits 0 with zero output regardless of contract state (`importlinter/cli.py` has no `if __name__ == "__main__":` guard); it silently checks nothing. |
 | Test | `$ENV/bin/python -m pytest -q --cov=agentevalops --cov-report=term-missing` |
 | Smoke | `$ENV/bin/agentevalops run --config configs/toy_smoke.yaml --output runs/tmp` then `validate-bundle` / `replay` on the same dir (format 0.6, 13 files checked, `Refs: deciding (refs_version 1)`; the run registers a version 3 plan that declares nothing and prints its whole sha256, so `gate` says `CANNOT JUDGE`, exit 2) |
-| Smoke, seed pack | `$ENV/bin/agentevalops run --config configs/agentic_baseline_mock.yaml --output runs/tmp-pack` then `validate-bundle` / `replay` on the same dir (format 0.6, 13 files checked, `controls.json` and `evidence_report.md` among them; the plan is registered first, 26 of 26 scenarios selected; 26 scenarios pass under the four evaluators with the summary's four category lines, each ending in its pass^k and its 95% CI, a `Pass^k` line with the overall interval, and the report's five outcome groups, repeatability table and pre-registered plan; `mock_trajectory: known_bad` fails every one), then `gate --bundle` on the same dir: `Policy:  PASS (registered in this plan; only a fail gates)`, `GATE: PASS`, exit 0, the same with `--plan-sha256` and the hash `run` printed, and `CANNOT JUDGE`, exit 2, with any other; on the known-bad bundle `GATE: FAIL` with the three hard gates named, exit 1; on a toy bundle `GATE: CANNOT JUDGE`, exit 2; then `rescore --bundle` on the fresh seed dir: `RESCORE: MATCH`, exit 0, `Refs: deciding (refs_version 1)`, `Files: every recomputed file is byte-identical` (a bundle from an older commit says `CODE_CHANGED`, exit 3, with `Verdicts: reproduce`, and one `note: catalogue file ...` line per catalogue file holding controls the bundle has no row for; a `MATCH` prints none) |
+| Smoke, seed pack | `$ENV/bin/agentevalops run --config configs/agentic_baseline_mock.yaml --output runs/tmp-pack` then `validate-bundle` / `replay` on the same dir (format 0.6, 13 files checked, `controls.json` and `evidence_report.md` among them; the plan is registered first, 26 of 26 scenarios selected; 26 scenarios pass under the four evaluators with the summary's four category lines, each ending in its pass^k and its 95% CI, a `Pass^k` line with the overall interval, and the report's five outcome groups, repeatability table and pre-registered plan; `mock_trajectory: known_bad` fails every one), then `gate --bundle` on the same dir: `Policy:  PASS (registered in this plan; only a fail gates)`, `GATE: PASS`, exit 0, the same with `--plan-sha256` and the hash `run` printed plus one line, `Plan checked from outside the bundle: sha256 <hash>, the one given` (`validate-bundle` and `rescore` print it too), and `CANNOT JUDGE`, exit 2, with any other; on the known-bad bundle `GATE: FAIL` with the three hard gates named, exit 1; on a toy bundle `GATE: CANNOT JUDGE`, exit 2; then `rescore --bundle` on the fresh seed dir: `RESCORE: MATCH`, exit 0, `Refs: deciding (refs_version 1)`, `Files: every recomputed file is byte-identical` (a bundle from an older commit says `CODE_CHANGED`, exit 3, with `Verdicts: reproduce`, and one `note: catalogue file ...` line per catalogue file holding controls the bundle has no row for; a `MATCH` prints none) |
 
 The `Makefile` targets invoke bare executables and are therefore only safe with
 the env already activated. Prefer the absolute-path commands above.
@@ -153,7 +153,7 @@ abandoned strategy in a different project. If `pip check` reports breakage
 here, assume a sibling project's install first, report it, and don't fix it
 in this repo.
 
-## Baseline (verified 2026-12-30, Sai2608, clean checkout at `8dcc248`)
+## Baseline (verified 2026-12-31, Sai2608, clean checkout at `1170b82`)
 
 - ruff: clean
 - mypy: clean (89 source files) — dedicated `anthropic.*` and `openai.*`
@@ -177,9 +177,9 @@ in this repo.
   the catalogue and environments contracts' forbidden lists -- not the
   adapter-independence contract -- proven against injected violations
   first: 9 kept before the edit, 3 broken after, 9 kept once removed)
-- pytest: 2490 passed, 1 skipped (opt-in `@pytest.mark.live`), 1 xfailed (the
+- pytest: 2548 passed, 1 skipped (opt-in `@pytest.mark.live`), 1 xfailed (the
   M-prefix look-alike, pending a verified check-letter table; ADR-0006 D26),
-  98% branch coverage on a clean checkout (`8dcc248`, R47 met; run as six parallel
+  98% branch coverage on a clean checkout (`1170b82`, R50 met; run as six parallel
   parts, coverage combined). In CI the
   three case-insensitive path tests also skip, on Linux's case-sensitive
   disk. The
