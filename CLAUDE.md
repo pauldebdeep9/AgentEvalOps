@@ -153,10 +153,10 @@ abandoned strategy in a different project. If `pip check` reports breakage
 here, assume a sibling project's install first, report it, and don't fix it
 in this repo.
 
-## Baseline (verified 2026-12-30, Sai2608, clean checkout at `2fa5a20`)
+## Baseline (verified 2026-12-30, Sai2608, clean checkout at `4962a67`)
 
 - ruff: clean
-- mypy: clean (88 source files) — dedicated `anthropic.*` and `openai.*`
+- mypy: clean (89 source files) — dedicated `anthropic.*` and `openai.*`
   mypy overrides in `pyproject.toml` (mirroring the pre-existing
   `opentelemetry.*` one) keep CI (which installs only `.[dev]`) green
   despite both SDKs being lazily-imported optional deps. Sai2608 has
@@ -177,9 +177,9 @@ in this repo.
   the catalogue and environments contracts' forbidden lists -- not the
   adapter-independence contract -- proven against injected violations
   first: 9 kept before the edit, 3 broken after, 9 kept once removed)
-- pytest: 2145 passed, 1 skipped (opt-in `@pytest.mark.live`), 1 xfailed (the
+- pytest: 2264 passed, 1 skipped (opt-in `@pytest.mark.live`), 1 xfailed (the
   M-prefix look-alike, pending a verified check-letter table; ADR-0006 D26),
-  98% branch coverage on a clean checkout (`2fa5a20`, R44 met). In CI the
+  98% branch coverage on a clean checkout (`4962a67`, R46 met). In CI the
   two case-insensitive path tests also skip, on Linux's case-sensitive
   disk. The
   signing tests (`tests/test_signing.py`) need `ssh-keygen` from OpenSSH 8.2
@@ -190,7 +190,7 @@ in this repo.
   test among them, with a throwaway key in its own temp HOME. They make
   throwaway keys in their own temp dirs and never touch `~/.ssh` or a
   running agent. The
-  suite took eight minutes with coverage on this machine on 2026-12-30,
+  suite took ten minutes with coverage on this machine on 2026-12-30,
   and three to five minutes per CI job. A toy, a seed, a
   known-bad and two carried-result bundles are written once per session
   and shared (`tests/conftest.py`, `tests/reference_bundles.py`): a test

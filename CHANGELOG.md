@@ -148,8 +148,8 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
-- **A lone surrogate never loses a run or a result** (2026-12-30; R46;
-  ADR-0006 D4 and ADR-0008 as amended). Half of a UTF-16 pair in an agent's
+- **A lone surrogate never loses a run or a result** (2026-12-30; R46,
+  `3058623`, `4962a67`, green on CI and Package; ADR-0006 D4 and ADR-0008 as amended). Half of a UTF-16 pair in an agent's
   text cannot be written as UTF-8, and one ended `agentevalops run` in a
   traceback with nothing sealed -- after every task had run, when only a
   tool call held it. The orchestrator now replaces it with U+FFFD (or with
