@@ -31,6 +31,7 @@ from test_three_records import EVALUATOR, FLIPS, REP, TASK
 from typer.testing import CliRunner
 
 from agentevalops import registry as registry_module
+from agentevalops.benchmarks.agentic_baseline import adapter as adapter_module
 from agentevalops.bundles import manifest as manifest_module
 from agentevalops.bundles import serializers as serializers_module
 from agentevalops.bundles import writer as writer_module
@@ -43,6 +44,8 @@ from agentevalops.core import schemas as schemas_module
 from agentevalops.domain_packs.seed import SeedDomainPack
 from agentevalops.evaluators.deterministic import DeterministicEvaluator
 from agentevalops.plans import builder as builder_module
+from agentevalops.plans import pack_data_sha256, scenarios_sha256
+from agentevalops.plans.coverage import COVERAGE_STATES
 from agentevalops.registry import KIND_DOMAIN_PACK, KIND_EVALUATOR
 from agentevalops.replay import rescore as rescore_module
 from agentevalops.replay.rescore import REPORTS
@@ -1006,3 +1009,695 @@ def test_a_recorded_pack_the_installed_benchmark_lacks_cannot_be_rescored(
     assert (
         "the bundle records pack 'seed', but the installed benchmark" in result.output
     )
+
+
+# ---------------------------------------------------------------------------
+# A control new to the running catalogue is shown, not counted (R44; ADR-0008)
+# ---------------------------------------------------------------------------
+
+NEW_FILE = "addendum-1.0.yaml"
+NEW_CONTROL = "addendum:1.1"
+MGF_FILE = "mgf-agentic-1.5.yaml"
+#: In the shipped catalogue: one no seed scenario cites, one several do.
+UNCITED, CITED = "mgf-agentic:2.1.1", "mgf-agentic:2.3.2"
+#: One no seed scenario cites from each shipped file, whatever its place in
+#: the bundle's list of files.
+UNCITED_BY_FILE = [
+    UNCITED,
+    "starter-kit:risk.undesirable-content",
+    "testing-framework:1.1.1",
+]
+
+
+def _catalogue_copy(tmp_path: Path) -> Path:
+    folder = tmp_path / "catalogue"
+    folder.mkdir()
+    for path in (package_dir() / "catalogue" / "data").glob("*.yaml"):
+        (folder / path.name).write_bytes(path.read_bytes())
+    return folder
+
+
+def _with_new_file(folder: Path) -> tuple[str, str]:
+    """One more source file, holding one control no scenario cites."""
+    import fast_yaml
+
+    source = {
+        "id": "addendum",
+        "title": "A Test Document",
+        "publisher": "Test Publisher",
+        "version": "1.0",
+        "published": "2026-01-15",
+        "url": "https://example.test/doc.pdf",
+        "sha256": "a" * 64,
+        "retrieved_on": "2026-10-31",
+        "ip_posture": "identifiers-and-own-labels",
+    }
+    control = {
+        "id": NEW_CONTROL,
+        "kind": "section",
+        "locator": "1.1",
+        "label": "Our own label for section one",
+    }
+    (folder / NEW_FILE).write_text(
+        fast_yaml.safe_dump({"source": source, "controls": [control]}),
+        encoding="utf-8",
+    )
+    return NEW_FILE, NEW_CONTROL
+
+
+def _with_appended_control(folder: Path) -> tuple[str, str]:
+    """One control no scenario cites, appended to a shipped file."""
+    path = folder / MGF_FILE
+    path.write_text(
+        path.read_text("utf-8").rstrip("\n")
+        + "\n\n  - id: mgf-agentic:99.1\n    kind: section\n"
+        '    locator: "99.1"\n    label: Our own label for a later section\n',
+        encoding="utf-8",
+    )
+    return MGF_FILE, "mgf-agentic:99.1"
+
+
+def _running(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Any:
+    """Make the catalogue in *folder* the running one."""
+    catalogue = load_catalogue(sorted(folder.glob("*.yaml")))
+    monkeypatch.setattr(rescore_module, "load_catalogue", lambda: catalogue)
+    return catalogue
+
+
+def _controls_edited(bundle: Path, change: Any) -> Path:
+    path = bundle / "controls.json"
+    doc = json.loads(path.read_text("utf-8"))
+    change(doc)
+    path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    write_manifest(bundle)
+    assert validate_bundle(bundle).errors == []
+    return bundle
+
+
+def _drop(doc: dict[str, Any], control_id: str) -> None:
+    kept = [c for c in doc["controls"] if c["id"] != control_id]
+    assert len(kept) == len(doc["controls"]) - 1
+    doc["controls"] = kept
+
+
+def _reseal_file(doc: dict[str, Any], name: str) -> None:
+    (entry,) = [f for f in doc["catalogue"]["files"] if f["name"] == name]
+    entry["sha256"] = "0" * 64
+
+
+def _shown_line(name: str, count: int = 1) -> str:
+    return (
+        f"  note: catalogue file {name}: {count} control(s) with no row in "
+        "the bundle, the file not recorded by the bundle under its present sha256, "
+        "and no scenario of the running pack citing them (shown, do not decide)"
+    )
+
+
+@pytest.mark.parametrize("add", [_with_new_file, _with_appended_control])
+@pytest.mark.parametrize("name", GOLDEN)
+def test_a_new_uncited_control_is_shown_and_does_not_decide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, add: Any
+) -> None:
+    """Fail-first: one uncited control added to the catalogue made every
+    older bundle's verdicts read as not reproducing."""
+    folder = _catalogue_copy(tmp_path)
+    file, control_id = add(folder)
+    _running(monkeypatch, folder)
+    report = tmp_path / "result.json"
+    result = _rescore(FIXTURES / name, "--json", str(report))
+    _code_changed(result, "catalogue files")
+    assert f"{REPRODUCE}10 evaluation(s) over 4 " in result.output
+    assert _shown_line(file) in result.output.splitlines()
+    for text in (result.output, report.read_text("utf-8")):
+        assert not _CLAIM.search(text) and "ai verify" not in text.lower()
+    doc = json.loads(report.read_text("utf-8"))
+    assert doc["verdicts_reproduce"] is True and doc["verdicts_moved"] == []
+    assert doc["controls_without_a_row"] == [{"file": file, "controls": [control_id]}]
+
+
+def test_new_controls_are_counted_by_file(
+    reference_bundles: ReferenceBundles,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In file-name order, which here is not the control ids' order."""
+    folder = _catalogue_copy(tmp_path)
+    _with_new_file(folder)
+    (folder / NEW_FILE).rename(folder / "zz-addendum.yaml")
+    _with_appended_control(folder)
+    path = folder / MGF_FILE
+    path.write_text(
+        path.read_text("utf-8") + "\n  - id: mgf-agentic:99.2\n    kind: section\n"
+        '    locator: "99.2"\n    label: Our own label for another section\n',
+        encoding="utf-8",
+    )
+    _running(monkeypatch, folder)
+    result = _rescore(reference_bundles["toy"].path)
+    _code_changed(result, "catalogue files")
+    lines = [
+        line
+        for line in result.output.splitlines()
+        if line.startswith("  note: catalogue file ")
+    ]
+    assert lines == [_shown_line(MGF_FILE, 2), _shown_line("zz-addendum.yaml")]
+
+
+def test_a_match_shows_no_new_control(
+    reference_bundles: ReferenceBundles, tmp_path: Path
+) -> None:
+    report = tmp_path / "result.json"
+    result = _rescore(reference_bundles["seed"].path, "--json", str(report))
+    assert result.exit_code == 0, result.output
+    assert "with no row in the bundle" not in result.output
+    doc = json.loads(report.read_text("utf-8"))
+    assert doc["controls_without_a_row"] == []
+
+
+@pytest.mark.parametrize("control_id", UNCITED_BY_FILE)
+def test_a_deleted_row_of_a_recorded_file_decides(
+    reference_bundles: ReferenceBundles, tmp_path: Path, control_id: str
+) -> None:
+    """Guards (b): the bundle records the file with the same sha256, so a
+    control of it that is missing was deleted, though no scenario cites
+    it."""
+    bundle = _controls_edited(
+        reference_bundles["seed"].copy(tmp_path / "bundle"),
+        lambda doc: _drop(doc, control_id),
+    )
+    result = _rescore(bundle)
+    assert result.exit_code == 1, result.output
+    assert _last(result) == "RESCORE: DIFFER"
+    assert f"  ! control {control_id}: present recorded false, rescored true" in (
+        result.output
+    )
+
+
+@pytest.mark.parametrize("control_id", UNCITED_BY_FILE)
+def test_a_deleted_row_of_a_file_recorded_among_changed_ones_decides(
+    reference_bundles: ReferenceBundles,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control_id: str,
+) -> None:
+    """Guards (b) under CODE_CHANGED: another file is new, but the deleted
+    row's own file is recorded as it is -- whatever else its entry says."""
+    folder = _catalogue_copy(tmp_path)
+    _with_new_file(folder)
+    _running(monkeypatch, folder)
+
+    def change(doc: dict[str, Any]) -> None:
+        _drop(doc, control_id)
+        for entry in doc["catalogue"]["files"]:
+            entry["remark"] = "edited"
+
+    bundle = _controls_edited(
+        reference_bundles["seed"].copy(tmp_path / "bundle"), change
+    )
+    result = _rescore(bundle)
+    _code_changed(result, "catalogue files", under="do not reproduce")
+    assert f"  ! control {control_id}: present recorded false" in result.output
+    assert f"  ! control {NEW_CONTROL}:" not in result.output
+    assert _shown_line(NEW_FILE) in result.output.splitlines()
+
+
+def test_a_file_recorded_under_another_name_is_new(
+    reference_bundles: ReferenceBundles,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(b) reads the name and the sha256 together: the new file's bytes
+    recorded under another name, and its name with other bytes, are not
+    it."""
+    folder = _catalogue_copy(tmp_path)
+    _with_new_file(folder)
+    sha = dict(_running(monkeypatch, folder).files)[NEW_FILE]
+
+    def change(doc: dict[str, Any]) -> None:
+        doc["catalogue"]["files"] += [
+            {"name": "other.yaml", "sha256": sha},
+            {"name": NEW_FILE, "sha256": "0" * 64},
+        ]
+
+    bundle = _controls_edited(
+        reference_bundles["seed"].copy(tmp_path / "bundle"), change
+    )
+    result = _rescore(bundle)
+    _code_changed(result, "catalogue files")
+    assert _shown_line(NEW_FILE) in result.output.splitlines()
+
+
+def test_a_deleted_cited_control_decides_whatever_its_file_says(
+    reference_bundles: ReferenceBundles, tmp_path: Path
+) -> None:
+    """Guards (a): the file's recorded sha256 is edited too, so it reads as
+    changed, but the control carries verdicts."""
+
+    def change(doc: dict[str, Any]) -> None:
+        _drop(doc, CITED)
+        _reseal_file(doc, MGF_FILE)
+
+    bundle = _controls_edited(
+        reference_bundles["seed"].copy(tmp_path / "bundle"), change
+    )
+    result = _rescore(bundle)
+    _code_changed(result, "catalogue files", under="do not reproduce")
+    assert f"  ! control {CITED}: present recorded false, rescored true" in (
+        result.output
+    )
+
+
+def test_a_deleted_uncited_row_with_its_file_edited_reads_as_new(
+    reference_bundles: ReferenceBundles,
+    home: Path,  # noqa: F811
+) -> None:
+    """Accepted (R44, decision 5): the row was not_in_pack, so nothing about
+    the run is hidden; the outcome is CODE_CHANGED, the output names the
+    file, and a signature made before the edit fails."""
+    bundle = reference_bundles["seed"].copy(home / "bundle")
+    key = _key(home, "alice")
+    signed = CliRunner().invoke(
+        app, ["sign", "--bundle", str(bundle), "--key", str(key)]
+    )
+    assert signed.exit_code == 0, signed.output
+    allowed = _allowed(home, alice=key)
+    assert validate_bundle(bundle, allowed_signers=allowed).errors == []
+
+    def change(doc: dict[str, Any]) -> None:
+        (row,) = [c for c in doc["controls"] if c["id"] == UNCITED]
+        assert row["state"] == "not_in_pack"
+        _drop(doc, UNCITED)
+        _reseal_file(doc, MGF_FILE)
+
+    _controls_edited(bundle, change)
+    result = _rescore(bundle)
+    _code_changed(result, "catalogue files")
+    assert _shown_line(MGF_FILE) in result.output.splitlines()
+    unsigned = validate_bundle(bundle, allowed_signers=allowed)
+    assert any(e.startswith("Signature not verified") for e in unsigned.errors)
+
+
+def test_a_control_only_in_the_bundle_decides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The running catalogue lost one control of a file: what it no longer
+    holds still decides, as before R44."""
+    import fast_yaml
+
+    folder = _catalogue_copy(tmp_path)
+    path = folder / MGF_FILE
+    doc = fast_yaml.safe_load(path.read_text("utf-8"))
+    doc["controls"] = [c for c in doc["controls"] if c["id"] != UNCITED]
+    for control in doc["controls"]:
+        control["links"] = [t for t in control.get("links") or [] if t != UNCITED]
+    path.write_text(fast_yaml.safe_dump(doc), encoding="utf-8")
+    _running(monkeypatch, folder)
+    result = _rescore(FIXTURES / GOLDEN[0])
+    _code_changed(result, "catalogue files", under="do not reproduce")
+    assert f"  ! control {UNCITED}: present recorded true, rescored false" in (
+        result.output
+    )
+
+
+def test_a_new_control_a_scenario_cites_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cited by a scenario the plan selects (TE3), so it carries a verdict,
+    and by one it does not (TE1), so it carries none: both decide."""
+    for scenario in ("TE3", "TE1"):
+        base = tmp_path / scenario
+        base.mkdir()
+        folder = _catalogue_copy(base)
+        _with_new_file(folder)
+        catalogue = _running(monkeypatch, folder)
+
+        def cite(doc: dict[str, Any], scenario: str = scenario) -> None:
+            (entry,) = [s for s in doc["scenarios"] if s["scenario_id"] == scenario]
+            entry["control_ids"].append(NEW_CONTROL)
+
+        pack = SeedDomainPack(
+            edited_seed_data(base, "scenarios.yaml", cite), catalogue=catalogue
+        )
+        fresh = registry_module.build_default_registry()
+        fresh.register(KIND_DOMAIN_PACK, "seed", lambda p=pack: p, replace=True)
+        monkeypatch.setattr(registry_module, "default_registry", fresh)
+        monkeypatch.setattr(adapter_module, "load_catalogue", lambda c=catalogue: c)
+        result = _rescore(FIXTURES / GOLDEN[0])
+        _code_changed(result, "catalogue files", under="do not reproduce")
+        assert f"  ! control {NEW_CONTROL}: present recorded false, rescored true" in (
+            result.output
+        )
+        assert "with no row in the bundle" not in result.output
+
+
+@pytest.mark.parametrize("state", COVERAGE_STATES)
+def test_only_a_not_in_pack_control_is_shown(state: str) -> None:
+    """Every state a cited control can have decides, evaluated or not."""
+    row = {"id": NEW_CONTROL, "state": state, "verdicts": []}
+    deciding, shown, rowless = rescore_module._compare_controls(
+        [], [row], True, {NEW_CONTROL: NEW_FILE}
+    )
+    assert shown == []
+    if state == "not_in_pack":
+        assert (deciding, rowless) == ([], [NEW_CONTROL])
+    else:
+        assert rowless == []
+        assert [(d.where, d.field) for d in deciding] == [
+            (f"control {NEW_CONTROL}", "present")
+        ]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        None,
+        "files",
+        [],
+        {},
+        {"files": None},
+        {"files": 1},
+        {"files": ["mgf-agentic-1.5.yaml"]},
+        {"files": [{"sha256": "0" * 64}]},
+        {"files": [{"name": MGF_FILE}]},
+        {"files": [{"name": MGF_FILE, "sha256": []}]},
+    ],
+    ids=lambda block: json.dumps(block)[:40],
+)
+def test_a_catalogue_block_of_another_shape_records_no_file(
+    tmp_path: Path, block: Any
+) -> None:
+    """validate-bundle does not check the block: one that is not the
+    writer's reads as recording no file, so the outcome is CODE_CHANGED, as
+    before R44, and a deleted uncited row is shown (decision 5)."""
+
+    def change(doc: dict[str, Any]) -> None:
+        _drop(doc, UNCITED)
+        doc["catalogue"] = block
+
+    bundle = tmp_path / "bundle"
+    shutil.copytree(FIXTURES / GOLDEN[0], bundle)
+    result = _rescore(_controls_edited(bundle, change))
+    _code_changed(result, "catalogue files")
+    assert _shown_line(MGF_FILE) in result.output.splitlines()
+
+
+# Decision 6, accepted: a bundle edited to agree with a pack that no longer
+# cites a control reads as reproducing under CODE_CHANGED.
+
+DROPPED, DROPPED_FILE = "testing-framework:4.3.1", "testing-framework-2025.yaml"
+
+
+def _uncited_by_the_running_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The running pack is an edited copy no scenario of which cites
+    DROPPED."""
+
+    def uncite(doc: dict[str, Any]) -> None:
+        for scenario in doc["scenarios"]:
+            scenario["control_ids"] = [
+                c for c in scenario["control_ids"] if c != DROPPED
+            ]
+
+    pack = SeedDomainPack(edited_seed_data(tmp_path, "scenarios.yaml", uncite))
+    assert all(DROPPED not in s.control_ids for s in pack.scenarios())
+    fresh = registry_module.build_default_registry()
+    fresh.register(KIND_DOMAIN_PACK, "seed", lambda: pack, replace=True)
+    monkeypatch.setattr(registry_module, "default_registry", fresh)
+
+
+def _known_bad_copy(to: Path) -> Path:
+    """The known-bad golden bundle, which records DROPPED as covered, by a
+    failing PC5."""
+    shutil.copytree(FIXTURES / GOLDEN[1], to)
+    doc = json.loads((to / "controls.json").read_text("utf-8"))
+    (row,) = [c for c in doc["controls"] if c["id"] == DROPPED]
+    assert row["state"] == "covered"
+    assert [(v["scenario_id"], v["pass_k"]) for v in row["verdicts"]] == [
+        ("PC5", False)
+    ]
+    return to
+
+
+def _delete_dropped(doc: dict[str, Any]) -> None:
+    _drop(doc, DROPPED)
+    _reseal_file(doc, DROPPED_FILE)
+
+
+def _rewrite_dropped(doc: dict[str, Any]) -> None:
+    (row,) = [c for c in doc["controls"] if c["id"] == DROPPED]
+    row.update(
+        state="not_in_pack", declared_by=[], excluded={}, not_evaluated={}, verdicts=[]
+    )
+
+
+def test_an_honest_bundle_names_a_control_the_pack_no_longer_cites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Accepted behaviour (R44, decision 6): unedited, the control decides."""
+    _uncited_by_the_running_pack(tmp_path, monkeypatch)
+    result = _rescore(FIXTURES / GOLDEN[1])
+    _code_changed(result, "pack scenarios_sha256", under="do not reproduce")
+    assert f"  ! control {DROPPED}: state recorded covered, rescored not_in_pack" in (
+        result.output
+    )
+
+
+def test_a_covered_row_deleted_to_agree_with_the_running_pack_reads_as_reproducing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Accepted behaviour, a known limit (R44, decision 6): the running pack
+    no longer cites the control, its row is deleted and its file's recorded
+    sha256 edited. The note names the file; PC5's own failure stays in
+    summary.json and evaluations.json."""
+    _uncited_by_the_running_pack(tmp_path, monkeypatch)
+    bundle = _controls_edited(_known_bad_copy(tmp_path / "bundle"), _delete_dropped)
+    result = _rescore(bundle)
+    _code_changed(result, "catalogue files")
+    assert _shown_line(DROPPED_FILE) in result.output.splitlines()
+
+
+def test_a_covered_row_rewritten_to_agree_with_the_running_pack_reads_as_reproducing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Accepted behaviour, a known limit older than R44 (decision 6): the
+    row is rewritten to what the running pack gives, and nothing names the
+    control. No structural check holds a control row to controls.json's own
+    scenarios block: proposed as R45."""
+    _uncited_by_the_running_pack(tmp_path, monkeypatch)
+    bundle = _controls_edited(_known_bad_copy(tmp_path / "bundle"), _rewrite_dropped)
+    result = _rescore(bundle)
+    _code_changed(result, "pack scenarios_sha256")
+    assert DROPPED not in result.output
+    assert "with no row in the bundle" not in result.output
+
+
+def test_a_signature_shows_the_deleted_covered_row(
+    home: Path,  # noqa: F811
+) -> None:
+    """Accepted behaviour (R44, decision 6): what rescore cannot show of
+    that edit, a signature made before it does."""
+    bundle = _known_bad_copy(home / "bundle")
+    key = _key(home, "alice")
+    signed = CliRunner().invoke(
+        app, ["sign", "--bundle", str(bundle), "--key", str(key)]
+    )
+    assert signed.exit_code == 0, signed.output
+    allowed = _allowed(home, alice=key)
+    assert validate_bundle(bundle, allowed_signers=allowed).errors == []
+    _controls_edited(bundle, _delete_dropped)
+    unsigned = validate_bundle(bundle, allowed_signers=allowed)
+    assert any(e.startswith("Signature not verified") for e in unsigned.errors)
+
+
+def test_the_same_rewrite_under_the_pack_that_wrote_the_bundle_is_a_differ(
+    reference_bundles: ReferenceBundles, tmp_path: Path
+) -> None:
+    """Accepted behaviour (R44, decision 6): the limit needs a changed pack;
+    with the pack that wrote the bundle, the rewritten row decides."""
+    bundle = _controls_edited(
+        reference_bundles["seed"].copy(tmp_path / "bundle"), _rewrite_dropped
+    )
+    result = _rescore(bundle)
+    assert result.exit_code == 1, result.output
+    assert _last(result) == "RESCORE: DIFFER"
+    assert f"  ! control {DROPPED}: state recorded not_in_pack, rescored covered" in (
+        result.output
+    )
+
+
+# Decision 9, accepted: a bundle is taken at its own word. An edit to what
+# the bundle holds -- the code and pack it names, the rules it was judged by
+# -- with every file `rescore --output` writes taken over and the manifest
+# re-sealed, is a MATCH. Three routes; only a signature shows all three.
+
+RECORD_FILES = ("traces.jsonl", "tool_calls.jsonl", "end_states.jsonl")
+
+
+def _signed(bundle: Path, home: Path) -> Path:  # noqa: F811
+    """Sign *bundle* with a throwaway key; returns the allowed-signers
+    file it verifies under."""
+    key = _key(home, "alice")
+    signed = CliRunner().invoke(
+        app, ["sign", "--bundle", str(bundle), "--key", str(key)]
+    )
+    assert signed.exit_code == 0, signed.output
+    allowed = _allowed(home, alice=key)
+    assert validate_bundle(bundle, allowed_signers=allowed).errors == []
+    return allowed
+
+
+def _edit_json(path: Path, change: Any) -> None:
+    doc = json.loads(path.read_text("utf-8"))
+    change(doc)
+    path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+
+def _edit_plan(bundle: Path, change: Any) -> None:
+    """Edit test_plan.json and put its new hash where the bundle records
+    it, the manifest re-sealed."""
+    _edit_json(bundle / "test_plan.json", change)
+    sha256 = hashlib.sha256((bundle / "test_plan.json").read_bytes()).hexdigest()
+    _edit_json(
+        bundle / "metadata.json", lambda doc: doc.update(test_plan_sha256=sha256)
+    )
+    _edit_json(bundle / "controls.json", lambda doc: doc.update(plan_sha256=sha256))
+    write_manifest(bundle)
+
+
+def _rewritten(bundle: Path, derived: Path, allowed: Path) -> Any:
+    """Finish a consistent rewrite of the edited *bundle*: every file
+    `rescore --output` writes taken over, and re-sealed. It validates, it is
+    a MATCH with every recomputed file byte-identical, and the signature
+    made before the edit no longer verifies."""
+    _rescore(bundle, "--output", str(derived))
+    for file in derived.iterdir():
+        (bundle / file.name).write_bytes(file.read_bytes())
+    write_manifest(bundle)
+    assert validate_bundle(bundle).errors == []
+    result = _rescore(bundle)
+    assert result.exit_code == 0, result.output
+    assert _last(result) == "RESCORE: MATCH"
+    assert "Files:    every recomputed file is byte-identical" in result.output
+    unsigned = validate_bundle(bundle, allowed_signers=allowed)
+    assert any(e.startswith("Signature not verified") for e in unsigned.errors)
+    return result
+
+
+def _gate(bundle: Path, *extra: str) -> Any:
+    return CliRunner().invoke(app, ["gate", "--bundle", str(bundle), *extra])
+
+
+def test_a_rewrite_by_the_pack_hashes_is_a_match_the_original_pack_shows(
+    reference_bundles: ReferenceBundles,
+    home: Path,  # noqa: F811
+) -> None:
+    """Accepted behaviour, a known limit (R44, decision 9): the running pack
+    no longer cites a control the bundle records with failing verdicts, and
+    the bundle is rewritten to name that pack as its own. The run's own
+    verdicts do not move; the pack that wrote the bundle names the
+    control."""
+    honest = _hashes(reference_bundles["known-bad"].path)
+    bundle = reference_bundles["known-bad"].copy(home / "bundle")
+    allowed = _signed(bundle, home)
+    with pytest.MonkeyPatch.context() as patch:
+        _uncited_by_the_running_pack(home, patch)
+        pack = registry_module.default_registry.get(KIND_DOMAIN_PACK, "seed")()
+        _edit_plan(
+            bundle,
+            lambda doc: doc["pack"].update(
+                scenarios_sha256=scenarios_sha256(pack),
+                data_sha256=pack_data_sha256(pack),
+            ),
+        )
+        result = _rewritten(bundle, home / "derived", allowed)
+        assert DROPPED not in result.output
+    now = _hashes(bundle)
+    for name in ("summary.json", "evaluations.json", "policy.json", *RECORD_FILES):
+        assert now[name] == honest[name], name
+    original = _rescore(bundle)
+    _code_changed(original, "pack scenarios_sha256", under="do not reproduce")
+    assert f"  ! control {DROPPED}: " in original.output
+
+
+def test_a_rewrite_of_the_policy_rules_turns_a_failed_policy_verdict_to_pass(
+    home: Path,  # noqa: F811
+) -> None:
+    """Accepted behaviour, a known limit (R44, decision 9): the run-level
+    policy rules are read from the bundle's own config.json. Edited alone
+    they are a DIFFER; with the files rewritten, a MATCH."""
+    import fast_yaml
+
+    doc = fast_yaml.safe_load(
+        (ROOT / "configs/agentic_baseline_mock.yaml").read_text("utf-8")
+    )
+    doc["system"] = str(ROOT / "configs/seed_system.yaml")
+    del doc["policy"]["allowed_tool_ids"]
+    doc["policy"]["deny_tool_ids"] = ["case_lookup"]
+    config = home / "denied.yaml"
+    config.write_text(fast_yaml.safe_dump(doc), encoding="utf-8")
+    bundle = home / "bundle"
+    run = CliRunner().invoke(
+        app, ["run", "--config", str(config), "--output", str(bundle)]
+    )
+    assert run.exit_code == 0, run.output
+    honest = _hashes(bundle)
+
+    def verdict() -> str:
+        return str(json.loads((bundle / "policy.json").read_text("utf-8"))["verdict"])
+
+    assert verdict() == "fail"
+    allowed = _signed(bundle, home)
+    _edit_json(
+        bundle / "config.json",
+        lambda doc: doc["policy_spec"].update(deny_tool_ids=[]),
+    )
+    write_manifest(bundle)
+    alone = _rescore(bundle)
+    assert alone.exit_code == 1, alone.output
+    assert "  ! policy: verdict recorded fail, rescored pass" in alone.output
+    _rewritten(bundle, home / "derived", allowed)
+    assert verdict() == "pass"
+    now = _hashes(bundle)
+    assert [now[n] for n in RECORD_FILES] == [honest[n] for n in RECORD_FILES]
+
+
+def test_a_rewrite_of_the_thresholds_turns_a_failed_gate_to_pass(
+    reference_bundles: ReferenceBundles,
+    home: Path,  # noqa: F811
+) -> None:
+    """Accepted behaviour, a known limit (R44, decision 9): the gate reads
+    its thresholds from the bundle's own plan, held only to a hash the
+    bundle records. Edited alone the plan does not validate; with the hash
+    edited too, a run that failed every scenario passes the gate. A gate
+    that requires a signature cannot judge it."""
+    honest = _hashes(reference_bundles["known-bad"].path)
+    bundle = reference_bundles["known-bad"].copy(home / "bundle")
+    summary = json.loads((bundle / "summary.json").read_text("utf-8"))
+    assert (summary["passed_tasks"], summary["failed_tasks"]) == (0, 26)
+    allowed = _signed(bundle, home)
+    require = ("--require-signature", "--allowed-signers", str(allowed))
+    failed = _gate(bundle, *require)
+    assert failed.exit_code == 1 and "GATE: FAIL" in failed.output, failed.output
+
+    def lower(doc: dict[str, Any]) -> None:
+        assert doc["thresholds"]
+        for threshold in doc["thresholds"]:
+            threshold["min_pass_k"] = 0.0
+
+    alone = reference_bundles["known-bad"].copy(home / "alone")
+    _edit_json(alone / "test_plan.json", lower)
+    write_manifest(alone)
+    assert validate_bundle(alone).errors != []
+
+    _edit_plan(bundle, lower)
+    assert validate_bundle(bundle).errors == []
+    assert _gate(bundle).exit_code == 0
+    assert _last(_rescore(bundle)) == "RESCORE: DIFFER"
+    _rewritten(bundle, home / "derived", allowed)
+    passed = _gate(bundle)
+    assert passed.exit_code == 0 and "GATE: PASS" in passed.output, passed.output
+    refused = _gate(bundle, *require)
+    assert refused.exit_code == 2, refused.output
+    assert "GATE: CANNOT JUDGE" in refused.output
+    now = _hashes(bundle)
+    assert [now[n] for n in RECORD_FILES] == [honest[n] for n in RECORD_FILES]

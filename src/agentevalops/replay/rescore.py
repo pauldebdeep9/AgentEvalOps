@@ -64,7 +64,7 @@ from agentevalops.bundles.serializers import (
 )
 from agentevalops.bundles.validator import validate_bundle
 from agentevalops.bundles.writer import BundleStamp, render_bundle
-from agentevalops.catalogue import load_catalogue
+from agentevalops.catalogue import Catalogue, load_catalogue
 from agentevalops.core.errors import ConfigurationError
 from agentevalops.core.protocols import Evaluator, PolicyChecker
 from agentevalops.core.schemas import (
@@ -172,6 +172,17 @@ class Difference:
 
 
 @dataclass(frozen=True)
+class ControlsWithoutARow:
+    """R44: the controls of one catalogue file that the bundle has no row
+    for, the file not recorded by the bundle under its present sha256 and
+    no scenario of the running pack citing them. Shown; they do not
+    decide."""
+
+    file: str
+    controls: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Rescore:
     """What a rescore found. ``files`` are the recomputed content files."""
 
@@ -187,6 +198,7 @@ class Rescore:
     #: R42: whether the refs decided, and the era line that says why.
     refs_deciding: bool
     refs_era: str
+    without_a_row: tuple[ControlsWithoutARow, ...]
     files: dict[str, bytes] = field(repr=False)
 
     @property
@@ -258,6 +270,7 @@ def _rescore(bundle: Path) -> Rescore:
     derived = asyncio.run(
         _derive(rebuilt, records, evaluators, build_policy_checker(), stamp.created_at)
     )
+    catalogue = load_catalogue()
     files = render_bundle(
         rebuilt.run_config,
         derived.summary,
@@ -265,9 +278,7 @@ def _rescore(bundle: Path) -> Rescore:
         plan=rebuilt.plan,
         test_plan_sha256=metadata.test_plan_sha256 or "",
         stamp=stamp,
-        evidence=EvidenceInputs(
-            catalogue=load_catalogue(), scenarios=rebuilt.descriptors
-        ),
+        evidence=EvidenceInputs(catalogue=catalogue, scenarios=rebuilt.descriptors),
         runner_id=loaded.config.get("runner_id"),
         mock_trajectory=loaded.config.get("mock_trajectory"),
         evaluators=configured,
@@ -283,7 +294,10 @@ def _rescore(bundle: Path) -> Rescore:
     )
     provenance = _provenance(loaded, rebuilt, configured, evaluators, files)
     refs_deciding, era = refs_era(metadata, provenance)
-    verdicts, notes = _compare_results(loaded, files, derived.carried, refs_deciding)
+    unrecorded = _unrecorded_controls(loaded.controls or {}, catalogue)
+    verdicts, notes, without_a_row = _compare_results(
+        loaded, files, derived.carried, refs_deciding, unrecorded
+    )
     reports = tuple(
         d
         for name in REPORTS
@@ -309,6 +323,7 @@ def _rescore(bundle: Path) -> Rescore:
         evaluations=sum(len(r.evaluations) for r in judged),
         refs_deciding=refs_deciding,
         refs_era=era,
+        without_a_row=without_a_row,
         files=files,
     )
 
@@ -510,12 +525,16 @@ def _compare_results(
     files: Mapping[str, bytes],
     carried: Mapping[tuple[str, int], TaskRunResult],
     refs_deciding: bool,
-) -> tuple[tuple[Difference, ...], tuple[Difference, ...]]:
+    unrecorded: Mapping[str, str],
+) -> tuple[
+    tuple[Difference, ...], tuple[Difference, ...], tuple[ControlsWithoutARow, ...]
+]:
     """R3, each recorded file against the one the writer renders from the
     derived results: every evaluation of every task run that was not
     carried, the summary's counts and pass^k, the policy verdict, and each
-    control's state and verdicts. Returns the deciding differences and the
-    ones only shown (notes)."""
+    control's state and verdicts. Returns the deciding differences, the
+    ones only shown (notes), and the controls without a row in the bundle
+    that do not decide, by file (R44)."""
     deciding: list[Difference] = []
     shown: list[Difference] = []
     recorded_runs = _by_run(loaded.evaluations)
@@ -566,14 +585,45 @@ def _compare_results(
         for name in ("checker_id", "policy_id", "notes")
         if policy_was.get(name) != policy_now.get(name)
     ]
-    control_deciding, control_shown = _compare_controls(
+    control_deciding, control_shown, rowless = _compare_controls(
         (loaded.controls or {}).get("controls") or [],
         parse_json(files[CONTROLS_FILENAME], CONTROLS_FILENAME)["controls"],
         refs_deciding,
+        unrecorded,
     )
     deciding += control_deciding
     shown += control_shown
-    return tuple(deciding), tuple(shown)
+    by_file: dict[str, list[str]] = {}
+    for control_id in rowless:
+        by_file.setdefault(unrecorded[control_id], []).append(control_id)
+    return (
+        tuple(deciding),
+        tuple(shown),
+        tuple(
+            ControlsWithoutARow(name, tuple(ids))
+            for name, ids in sorted(by_file.items())
+        ),
+    )
+
+
+def _unrecorded_controls(
+    recorded: Mapping[str, Any], catalogue: Catalogue
+) -> dict[str, str]:
+    """The running catalogue's controls whose data file the bundle's
+    ``controls.json`` does not record under the same name and sha256 -- the
+    file is new, its bytes changed, or the bundle's record of it was edited
+    or removed -- each with its file's name (R44).
+    When the recorded catalogue block is the running one there are none, so
+    a control here always comes with CODE_CHANGED."""
+    block = recorded.get("catalogue")
+    entries = block.get("files") if isinstance(block, dict) else None
+    known = [
+        (entry.get("name"), entry.get("sha256"))
+        for entry in (entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict)
+    ]
+    changed = {name for name, sha256 in catalogue.files if (name, sha256) not in known}
+    return {c: f for c, f in catalogue.control_files.items() if f in changed}
 
 
 def _verdict_parts(verdicts: Any) -> tuple[Any, Any]:
@@ -623,18 +673,28 @@ def _compare_controls(
     recorded: list[dict[str, Any]],
     derived: list[dict[str, Any]],
     refs_deciding: bool,
-) -> tuple[list[Difference], list[Difference]]:
+    unrecorded: Mapping[str, str],
+) -> tuple[list[Difference], list[Difference], list[str]]:
     """R3: every control's state and verdicts, which decide. With
     *refs_deciding* the verdicts are compared whole; without it -- an older
     bundle -- the refs inside them are shown as evidence, as an
-    evaluation's are, and the rest decides."""
+    evaluation's are, and the rest decides. A control on one side only
+    decides, except one the bundle has no row for, that no scenario of the
+    running pack cites (``not_in_pack``) and whose data file the bundle does
+    not record under its present sha256 (*unrecorded*): it is returned by
+    id, to be shown (R44)."""
     old = {c.get("id"): c for c in recorded}
     new = {c.get("id"): c for c in derived}
     deciding: list[Difference] = []
     shown: list[Difference] = []
+    rowless: list[str] = []
     for control_id in sorted(set(old) | set(new), key=str):
         was, now = old.get(control_id), new.get(control_id)
         where = f"control {control_id}"
+        if was is None and now is not None:
+            if now.get("state") == "not_in_pack" and control_id in unrecorded:
+                rowless.append(str(control_id))
+                continue
         if was is None or now is None:
             deciding.append(
                 Difference(where, "present", was is not None, now is not None)
@@ -658,7 +718,7 @@ def _compare_controls(
             deciding.append(Difference(where, "verdicts", was_rest, now_rest))
         if was_refs != now_refs:
             shown.append(Difference(where, EVIDENCE_FIELD, was_refs, now_refs))
-    return deciding, shown
+    return deciding, shown, rowless
 
 
 def _first_line_difference(name: str, path: Path, data: bytes) -> Difference | None:
@@ -898,6 +958,12 @@ def render_text(result: Rescore) -> str:
         f"rescored {_show(d.rescored)} (shown, does not decide)"
         for d in result.notes
     ]
+    lines += [
+        f"  note: catalogue file {_plain(n.file)}: {len(n.controls)} control(s) with "
+        "no row in the bundle, the file not recorded by the bundle under its present "
+        "sha256, and no scenario of the running pack citing them (shown, do not decide)"
+        for n in result.without_a_row
+    ]
     if result.differing_files:
         lines.append(
             "Files:    differing in bytes: " + ", ".join(result.differing_files)
@@ -954,6 +1020,9 @@ def to_json(result: Rescore) -> dict[str, Any]:
         "verdicts_moved": diffs(result.verdicts),
         "reports": diffs(result.reports),
         "notes": diffs(result.notes),
+        "controls_without_a_row": [
+            {"file": n.file, "controls": list(n.controls)} for n in result.without_a_row
+        ],
         "files_differing": list(result.differing_files),
         "carried": list(result.carried),
     }

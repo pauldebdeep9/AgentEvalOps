@@ -137,6 +137,24 @@ def test_valid_minimal_file_loads(tmp_path: Path) -> None:
     assert catalogue.control("doc:1.1").source == "doc"
 
 
+def test_each_control_names_the_data_file_that_defines_it(tmp_path: Path) -> None:
+    first = _write(tmp_path, _source(), [_control()], name="a.yaml")
+    second = _write(
+        tmp_path,
+        _source(id="other"),
+        [_control(id="other:1.1"), _control(id="other:1.2")],
+        name="b.yaml",
+    )
+    assert load_catalogue([first, second]).control_files == {
+        "doc:1.1": "a.yaml",
+        "other:1.1": "b.yaml",
+        "other:1.2": "b.yaml",
+    }
+    shipped = load_catalogue()
+    assert set(shipped.control_files) == set(shipped.controls)
+    assert set(shipped.control_files.values()) == {name for name, _ in shipped.files}
+
+
 # ---------------------------------------------------------------------------
 # Guards (each was seen failing against a loader with no validation)
 # ---------------------------------------------------------------------------

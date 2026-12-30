@@ -148,6 +148,23 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **A control new to the running catalogue is shown, not counted**
+  (2026-12-30; R44, ADR-0008 as amended). `rescore` counted any control on
+  one side only as a difference, so the first control added to the
+  catalogue would have made every older 0.6 bundle read `Verdicts: do not
+  reproduce`. A control the bundle has no row for now decides only when a
+  scenario of the running pack cites it, or the bundle records its
+  catalogue file under the same name and sha256 (a deleted row); otherwise
+  it gets a line per catalogue file, with a count, and `--json` lists the
+  ids under `controls_without_a_row`. `MATCH` and `DIFFER` do not change.
+  Accepted limit, written down and pinned by tests: `validate-bundle`,
+  `rescore` and `gate` take a bundle at its own word. An unsigned bundle
+  edited and then rewritten to agree with the running code reads as
+  reproducing under `CODE_CHANGED`, and `MATCH` when what it records of the
+  code and the rules is edited too -- a control's failing verdicts dropped,
+  the policy verdict turned from fail to pass, or the plan's thresholds
+  lowered until the gate passes. All three were possible before; a
+  signature made when the bundle was written shows them. No format change.
 - **One bundle, one reading** (2026-11-16; R43, `4d0da4d`, green on CI and
   Package). Every bundle record is parsed by one strict parser, which
   refuses a key repeated inside one JSON object, and `validate-bundle`

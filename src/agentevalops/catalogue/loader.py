@@ -150,6 +150,9 @@ class Catalogue:
     #: Each data file's name and the sha256 of its bytes, in load order:
     #: which catalogue a bundle resolved its ids against (docs/adr/0007 D9).
     files: tuple[tuple[str, str], ...] = ()
+    #: Control id -> the name of the data file that defines it: what rescore
+    #: asks of a control the bundle has no row for (docs/adr/0008 R3).
+    control_files: dict[str, str] = field(default_factory=dict)
 
     def control(self, control_id: str) -> Control:
         try:
@@ -514,4 +517,5 @@ def load_catalogue(paths: Iterable[Path] | None = None) -> Catalogue:
         controls={c.id: c for f in files for c in f.controls},
         principles={f.source.id: f.principles for f in files if f.principles},
         files=tuple((f.name, f.sha256) for f in files),
+        control_files={c.id: f.name for f in files for c in f.controls},
     )

@@ -15,7 +15,9 @@ three hard gates. The declaration also sets `repetitions`; at k = 2 the
 category lines read `pass^2`. `gate` exits 0 when every hard gate is met
 over scenarios that were all evaluated, 1 when any hard gate is below its
 threshold or has a not-evaluated scenario, and 2 when it cannot judge (a
-run that declared no system, an invalid or tampered bundle). A comparative threshold is
+run that declared no system, or a bundle that does not validate). For a
+bundle you did not write yourself, run the gate with `--require-signature`
+([Signing a bundle](#signing-a-bundle)). A comparative threshold is
 reported and never gates. `report --run-id <id>` prints a bundle's
 `report.md`; `replay` is a deprecated alias of `validate-bundle`.
 `triage --bundle <dir>` walks a seeded sample of a bundle's task runs and
@@ -26,8 +28,9 @@ The other toy configs show one outcome each: `toy_failure.yaml` (wrong
 answers, evaluations fail), `toy_policy_violation.yaml` (cost ceiling,
 policy fails), `toy_trace_limit.yaml` (trace-event ceiling, policy fails),
 `toy_mixed.yaml` (two of three pass). The CLI exits 0 on a failed
-evaluation or policy verdict; only `gate` turns a verdict into an exit
-code. `toy_langgraph.yaml`, `toy_openai.yaml` and `toy_azure_openai.yaml`
+evaluation or policy verdict. Only `gate` turns a result of the run into an
+exit code, and what it reads today is pass^k against the plan's thresholds,
+not the run-level policy verdict. `toy_langgraph.yaml`, `toy_openai.yaml` and `toy_azure_openai.yaml`
 call a real model, cost money, and need `ANTHROPIC_API_KEY` or
 `OPENAI_API_KEY`.
 
@@ -197,11 +200,36 @@ wrote this bundle)`, which only an edited bundle shows -- and
 deleted and whose recorded code is edited reads as one written before R42,
 and is trusted as one: its signature is the defence against tampering.
 
+A control added to the catalogue after a bundle was written does not count
+against it. When the bundle has no row for a control, no scenario of the
+running pack cites it, and the bundle does not record the control's
+catalogue file under its present sha256, `rescore` shows it -- one line per
+file, with a count -- and it does not decide. Every other control on one
+side only decides: one only in the bundle, one a scenario cites, and one
+whose file the bundle records unchanged.
+
+**A bundle is taken at its own word.** `validate-bundle`, `rescore` and
+`gate` read everything from the bundle: the records, the rules the run was
+judged by (`config.json`'s policy rules and evaluators, `test_plan.json`'s
+selection, thresholds and pack hashes) and the bundle's own name for the
+code that wrote it. A `MATCH` says the bundle is what the running code would
+write from what the bundle holds. It does not say it is the bundle that was
+written; "Verdicts: reproduce", a bundle that validates and a `GATE: PASS`
+are bounded the same way. Someone who edits the bundle, takes over every
+file `rescore --output` writes and re-seals it gets a `MATCH`, and can in
+that way drop a control's failing verdicts, turn the run-level policy
+verdict from fail to pass, or lower the plan's thresholds until the gate
+passes. What shows such a rewrite is a signature made when the bundle was
+written. A rescore with the original pack shows only the first. "The code
+that wrote the bundle", here and in the reports, means the code the bundle
+records.
+
 `--json FILE` writes the result as JSON: the outcome, the provenance
-comparison and every difference, and the reason when the bundle cannot be
-rescored. `--output DIR` writes the recomputed content files into a new or
-empty folder, for diffing by hand; it is not a bundle (no plan, no
-manifest). Neither may be inside the bundle, by any spelling or link. A
+comparison, every difference and the ids of the controls shown without
+deciding (`controls_without_a_row`, by catalogue file), and the reason when
+the bundle cannot be rescored. `--output DIR` writes the recomputed content
+files into a new or empty folder, for diffing by hand; it is not a bundle
+(no plan, no manifest). Neither may be inside the bundle, by any spelling or link. A
 bundle written by a later commit than the one installed, or rescored after
 the code changed, gives `CODE_CHANGED`, not `MATCH`, even when every
 verdict reproduces.

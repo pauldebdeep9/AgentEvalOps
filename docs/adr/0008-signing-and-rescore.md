@@ -144,6 +144,101 @@ build adds to the text:
   catches an inconsistent edit, not a careful forger who remakes every copy
   by the same rules and re-seals: only a signature, or rescore, does.
   `gate`, rescore and `triage` validate a bundle first.
+- **Amended 2026-12-30 (R44; owner): a control new to the running catalogue
+  is shown, not counted.** R3's "every control's state and verdicts"
+  counted a control on one side only as a difference, so the first control
+  added to the catalogue would have made every older 0.6 bundle read
+  `Verdicts: do not reproduce`, though no recorded verdict moved. Decided:
+  1. A control the bundle has no row for is shown and does not decide when
+     both hold: (a) its rescored state is `not_in_pack`, so it carries no
+     verdict and no scenario of the running pack cites it; and (b) the
+     catalogue data file that defines it is not recorded in the bundle's
+     `controls.json` (`catalogue.files`) under the same name and sha256.
+  2. Every other control on one side only decides, as before: one only in
+     the bundle; one a scenario of the running pack cites; one whose file
+     the bundle records with the same sha256 (a deleted row).
+  3. `MATCH` and `DIFFER` do not change. When (b) holds of any control, the
+     recorded catalogue block is not the running one, which is R2's fourth
+     item: the outcome is `CODE_CHANGED`.
+  4. R2's verdict line keeps its wording. The controls shown get one line
+     per catalogue file, with a count; `--json` lists their ids under
+     `controls_without_a_row`. `controls.json` keeps its shape
+     (`CONTROLS_VERSION` "1"); no format change, no new dependency.
+  5. Accepted: a `not_in_pack` row deleted from a bundle whose recorded
+     catalogue block was also edited (that file's sha256 changed, or the
+     block emptied) is shown, not counted. It hides nothing about the run.
+  6. Accepted: when the running pack no longer cites a control the bundle
+     recorded with verdicts, a bundle edited to agree with the running pack
+     reads `CODE_CHANGED` with the verdicts reproducing -- by deleting the
+     row and editing its file's recorded sha256 (this rule), or by
+     rewriting the row (possible before R44). The rule is not narrowed. An
+     honest bundle still names the control; the run's own verdicts in
+     `summary.json` and `evaluations.json` are untouched; with the pack
+     that wrote the bundle both edits decide; and a signature made before
+     the edit fails. The pack hashes reading as different is not one of the
+     reasons: a forger can edit the recorded ones, and with the recorded
+     pack hashes and plan hash edited too the outcome is `MATCH`
+     (decision 9).
+  7. The line says what rescore saw -- controls with no row in the bundle,
+     the file not recorded by the bundle under its present sha256, no
+     scenario of the running pack citing them -- and not that the controls
+     are new, which is false of a forged bundle.
+  8. Nothing in `validate-bundle` holds a control row to `controls.json`'s
+     own `scenarios` block, nor that block's pass^k fields to
+     `summary.json`, so a row rewritten or deleted validates. Not built
+     here: it is part of R45, whose scope decision 11 sets.
+  9. **Accepted: a bundle is taken at its own word.** `validate-bundle`,
+     `rescore` and `gate` read everything from the bundle: the records; the
+     rules the run was judged by (`config.json`'s policy rules and
+     evaluators; `test_plan.json`'s selection, thresholds and pack hashes,
+     held only to a plan hash the bundle itself records); and the bundle's
+     own name for the code that wrote it. A consistent rewrite -- make the
+     edit, take every file `rescore --output` writes, re-seal -- validates
+     and reads `MATCH` with every recomputed file byte-identical. Three
+     routes, each pinned by a test, all possible before R44:
+     (a) the pack hashes, with a running pack that no longer cites a
+     control: a control recorded with failing verdicts is no longer named;
+     (b) the policy rules in `config.json`: `policy.json` goes from `fail`
+     to `pass`; (c) the plan's thresholds, with the plan hash edited where
+     the bundle records it: `gate` goes from FAIL to PASS on a run that
+     failed all 26 scenarios. In each, `traces.jsonl`, `tool_calls.jsonl`
+     and `end_states.jsonl` are untouched. What shows a rewrite is a
+     signature made when the bundle was written; for (c), `gate
+     --require-signature`. A rescore with the original pack shows only (a).
+  10. A control verdict's or a scenario's `pass_k` written as 1 or 1.0, or 0
+      or 0.0, and `selected` as 1, validate and rescore `MATCH`: R43 typed
+      the counts, not these. Older than R44; typed in R45, with the rest of
+      the file.
+  11. **R45 holds `controls.json` whole.** `validate-bundle` types the whole
+      file on load, a shape the writer never writes being an error and
+      never a traceback, and holds it to the bundle's own files; `rescore`,
+      with the code unchanged, compares it whole. Until then an edit to a
+      row's `label`, `declared_by`, `excluded`, `not_evaluated` or
+      `classification`, to `sources` or `declared`, or to the `scenarios`
+      block, reads `MATCH`, shown only on the `Files:` line. R45 does not
+      close decision 9.
+  12. **R47 registers the rules a run is judged by.** The run-level policy
+      rules go into the registered plan, and the plan can be checked from
+      outside the bundle, by an expected plan hash. It does not close
+      decision 9 for the records: only a signature does.
+
+  **What `validate-bundle`, `rescore` and `gate` say of an unsigned
+  bundle.** A `MATCH` says the bundle is what the running code would write
+  from what the bundle holds. It does not say it is the bundle that was
+  written. "Verdicts: reproduce" under `CODE_CHANGED`, a bundle that
+  validates and a `GATE: PASS` are bounded the same way. What shows a
+  consistent rewrite is a signature made when the bundle was written. "The
+  code that wrote the bundle", here and in the reports, means the code the
+  bundle records.
+
+  **Reviewed before it landed.** Four independent reviewers (mutations,
+  forgeries, conformance, one path and read-only), each in its own
+  worktree. 62 one-line mutations: 47 killed, 5 equivalent, 10 survived;
+  each of the ten now fails a test. 2,422 edited-bundle runs: the rule was
+  never applied where decisions 1 and 2 say it is not. What the review
+  found is older than R44 and is recorded, not fixed here: decisions 9 to
+  11, and a lone surrogate that ends `rescore --json`, and a run, in a
+  traceback (R46).
 - **Reviewed before it landed.** Four independent reviewers read the
   rescore slice through four lenses; one-line mutations of its rules showed
   ten of twelve surviving the first tests. Every confirmed finding was
