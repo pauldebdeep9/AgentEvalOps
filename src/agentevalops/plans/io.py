@@ -28,6 +28,7 @@ __all__ = [
     "plan_from_document",
     "plan_sha256",
     "read_plan",
+    "register_plan",
     "to_document",
     "write_plan",
 ]
@@ -37,11 +38,14 @@ def to_document(plan: RunPlan) -> dict[str, Any]:
     """The plan as the JSON document ``test_plan.json`` holds: the dataclass
     as data, with the pack's identity and data hash gathered under ``pack``
     and the declaration's own hash lifted to ``system_sha256``. An
-    undeclared plan (``declared: false``, plan version "2") has ``null``
+    undeclared plan (``declared: false``, from plan version "2") has ``null``
     for ``system``, ``system_path`` and ``system_sha256``, and for ``pack``
-    when its benchmark has none (R29 (b2)). Plain
+    when its benchmark has none (R29 (b2)). ``config_sha256`` is left out
+    of a plan that has none: an older one, or one not registered yet. Plain
     JSON types only, so the file is readable without this package."""
     data = dataclasses.asdict(plan)
+    if plan.config_sha256 is None:
+        data.pop("config_sha256")
     pack = {
         "pack_id": data.pop("pack_id"),
         "pack_version": data.pop("pack_version"),
@@ -64,7 +68,7 @@ def plan_from_document(doc: dict[str, Any]) -> RunPlan:
     """The ``RunPlan`` a ``test_plan.json`` document holds -- the inverse of
     ``to_document``, so a reader of a bundle (the evidence report rendered
     again, R29's ``rescore``) works from the plan as registered. Reads plan
-    versions "1" and "2"; a version "1" plan was always declared."""
+    versions "1" to "3"; a version "1" plan was always declared."""
     system = doc.get("system")
     declaration = None
     if isinstance(system, dict):
@@ -117,7 +121,21 @@ def plan_from_document(doc: dict[str, Any]) -> RunPlan:
         uncovered_tools=tuple(doc.get("uncovered_tools") or ()),
         declared=doc.get("declared", True),
         data_sha256=pack.get("data_sha256"),
+        config_sha256=doc.get("config_sha256"),
     )
+
+
+def register_plan(
+    directory: Path, plan: RunPlan, config: bytes
+) -> tuple[RunPlan, str]:
+    """Register *plan* for a run whose ``config.json`` will hold the bytes
+    *config* (``bundles.writer.render_config``): the plan with their sha256
+    in it, written to *directory*, and the plan's own sha256 (R47). Raises
+    ``OSError`` as ``write_plan`` does."""
+    plan = dataclasses.replace(
+        plan, config_sha256=hashlib.sha256(config).hexdigest()
+    )
+    return plan, write_plan(directory, plan)
 
 
 def write_plan(directory: Path, plan: RunPlan) -> str:

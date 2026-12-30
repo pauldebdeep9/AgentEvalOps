@@ -104,7 +104,7 @@ def test_a_toy_0_6_bundle_carries_a_plan_that_declared_nothing(
     assert result.valid, result.errors
     assert result.bundle_format_version == "0.6"
     plan = json.loads((bundles["toy"] / "test_plan.json").read_text("utf-8"))
-    assert plan["declared"] is False and plan["plan_version"] == "2"
+    assert plan["declared"] is False and plan["plan_version"] == "3"
 
 
 # (b) A 0.6 bundle missing controls.json fails (fail-first); likewise the

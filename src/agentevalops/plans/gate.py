@@ -1,9 +1,9 @@
 """The fail-closed gate (docs/adr/0005 D6; ROADMAP R27; testing-framework
 5.9.1): a bundle judged against the plan it registered.
 
-``judge`` reads two documents from the bundle -- ``test_plan.json``'s
-thresholds and selection, ``summary.json``'s pass^k per category -- and
-holds every threshold to the run:
+``judge`` reads three documents from the bundle -- ``test_plan.json``'s
+thresholds and selection, ``summary.json``'s pass^k per category and
+``policy.json``'s run-level verdict -- and holds the run to the plan:
 
 - a **hard** gate is met only when the category's pass^k rate reaches the
   threshold *and* every one of its scenarios was evaluated. A not-evaluated
@@ -12,11 +12,17 @@ holds every threshold to the run:
 - a **comparative** threshold is reported and never gates; where it says
   "below" it says it does not gate, so the word cannot be read as a
   tolerated failure (owner's condition, 2026-11-01);
-- "not evaluated" is always followed by the causes.
+- "not evaluated" is always followed by the causes;
+- a run-level policy verdict of **fail** fails the gate when the plan
+  registered the policy rules, as a version "3" plan does (R47). ``warn``
+  and ``pass`` do not gate; nor does any verdict under an older plan, which
+  registered no rules, and its line says so.
 
 The gate cannot judge, and says so instead of passing or failing, when the
-plan sets no threshold, the summary carries no pass^k, or the run did not
-execute exactly the scenarios the plan selected. The caller (``cli.py``)
+plan sets no threshold, the summary carries no pass^k, the run did not
+execute exactly the scenarios the plan selected, or the plan registered the
+policy rules and no verdict can be read. It judges what the bundle records
+and derives nothing again: ``rescore`` does. The caller (``cli.py``)
 validates the bundle first, which holds ``test_plan.json`` to the hash
 registered before the first task ran. The bundle is never modified.
 
@@ -27,6 +33,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+
+from agentevalops.bundles.constants import PLAN_VERSION_WITH_CONFIG
+from agentevalops.core.schemas import Verdict
+from agentevalops.core.text import printable
 
 __all__ = [
     "EXIT_CANNOT_JUDGE",
@@ -70,6 +80,8 @@ class GateResult:
     passed: bool
     lines: tuple[GateLine, ...]
     reasons: tuple[str, ...]
+    #: R47: the run-level policy verdict and whether it gates.
+    policy: str = ""
 
 
 def _causes(causes: dict[str, int]) -> str:
@@ -80,12 +92,40 @@ def _rate(value: float) -> str:
     return str(round(value, 2))
 
 
-def judge(plan: dict[str, Any], summary: dict[str, Any]) -> GateResult:
-    """Hold *summary*'s pass^k to *plan*'s thresholds (documents as read
-    from the bundle). Raises ``GateError`` when there is nothing to judge
-    or the run did not follow its plan. Reads plan versions "1" and "2"; a
-    version "2" plan with ``declared: false`` (docs/adr/0007 D2) cannot be
-    judged."""
+def _policy(plan: dict[str, Any], policy: Any) -> tuple[str, str | None]:
+    """The policy line, and the reason it fails the gate, if it does."""
+    recorded = policy.get("verdict") if isinstance(policy, dict) else None
+    verdict = recorded if recorded in [v.value for v in Verdict] else None
+    if plan.get("plan_version") != PLAN_VERSION_WITH_CONFIG:
+        shown = "not recorded" if verdict is None else verdict.upper()
+        return f"{shown} (not registered in this plan; does not gate)", None
+    if verdict is None:
+        raise GateError(
+            "the plan registered the policy rules, but policy.json holds no "
+            "run-level verdict that can be read"
+        )
+    if verdict != Verdict.FAIL.value:
+        return f"{verdict.upper()} (registered in this plan; only a fail gates)", None
+    # The checker's own words, escaped as rescore escapes a bundle's text.
+    policy_id, notes = (
+        printable(str(policy.get(k) or "not recorded")) for k in ("policy_id", "notes")
+    )
+    return (
+        "FAIL (registered in this plan; gates)",
+        f"policy: the run-level verdict of policy '{policy_id}' is fail, by the "
+        f"rules this plan registered: {notes}",
+    )
+
+
+def judge(
+    plan: dict[str, Any], summary: dict[str, Any], policy: Any = None
+) -> GateResult:
+    """Hold *summary*'s pass^k to *plan*'s thresholds, and *policy*'s
+    verdict to the rules it registered (documents as read from the bundle).
+    Raises ``GateError`` when there is nothing to judge, the run did not
+    follow its plan, or a verdict the plan gates on cannot be read. Reads
+    plan versions "1" to "3"; a plan with ``declared: false`` (docs/adr/0007
+    D2) cannot be judged."""
     if plan.get("declared") is False:
         raise GateError(
             "no test plan was declared before this run: nothing was registered "
@@ -115,6 +155,7 @@ def judge(plan: dict[str, Any], summary: dict[str, Any]) -> GateResult:
             + ("; " if missing and extra else "")
             + (f"run but not planned {extra}" if extra else "")
         )
+    policy_line, policy_reason = _policy(plan, policy)
     roll_ups = {str(r.get("category")): r for r in roll_ups_raw if isinstance(r, dict)}
     lines: list[GateLine] = []
     reasons: list[str] = []
@@ -187,4 +228,11 @@ def judge(plan: dict[str, Any], summary: dict[str, Any]) -> GateResult:
                 verdict=verdict,
             )
         )
-    return GateResult(passed=not reasons, lines=tuple(lines), reasons=tuple(reasons))
+    if policy_reason is not None:
+        reasons.append(policy_reason)
+    return GateResult(
+        passed=not reasons,
+        lines=tuple(lines),
+        reasons=tuple(reasons),
+        policy=policy_line,
+    )

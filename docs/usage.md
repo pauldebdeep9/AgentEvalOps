@@ -14,11 +14,11 @@ fails under each evaluator that applies, and the gate exits 1 naming the
 three hard gates. The declaration also sets `repetitions`; at k = 2 the
 category lines read `pass^2`. `gate` exits 0 when every hard gate is met
 over scenarios that were all evaluated, 1 when any hard gate is below its
-threshold or has a not-evaluated scenario, and 2 when it cannot judge (a
-run that declared no system, or a bundle that does not validate). For a
-bundle you did not write yourself, run the gate with `--require-signature`
-([Signing a bundle](#signing-a-bundle)). A comparative threshold is
-reported and never gates. `report --run-id <id>` prints a bundle's
+threshold or has a not-evaluated scenario, or when the run-level policy
+verdict is `fail`, and 2 when it cannot judge (a run that declared no
+system, or a bundle that does not validate). For a bundle you did not write
+yourself, see [A bundle you did not write](#a-bundle-you-did-not-write). A
+comparative threshold is reported and never gates. `report --run-id <id>` prints a bundle's
 `report.md`; `replay` is a deprecated alias of `validate-bundle`.
 `triage --bundle <dir>` walks a seeded sample of a bundle's task runs and
 records a reviewer's verdict on each beside the bundle, never in it
@@ -29,10 +29,20 @@ answers, evaluations fail), `toy_policy_violation.yaml` (cost ceiling,
 policy fails), `toy_trace_limit.yaml` (trace-event ceiling, policy fails),
 `toy_mixed.yaml` (two of three pass). The CLI exits 0 on a failed
 evaluation or policy verdict. Only `gate` turns a result of the run into an
-exit code, and what it reads today is pass^k against the plan's thresholds,
-not the run-level policy verdict. `toy_langgraph.yaml`, `toy_openai.yaml` and `toy_azure_openai.yaml`
+exit code: pass^k against the plan's thresholds, and the run-level policy
+verdict, when the plan registered the policy rules (below). `toy_langgraph.yaml`, `toy_openai.yaml` and `toy_azure_openai.yaml`
 call a real model, cost money, and need `ANTHROPIC_API_KEY` or
 `OPENAI_API_KEY`.
+
+**The gate and the policy verdict.** A plan written from version 3 on
+registers the run's whole configuration, the policy rules among it, so the
+gate holds the run to them: a run-level policy verdict of `fail` is
+`GATE: FAIL`, and the reason line gives the checker's own notes. `warn` and
+`pass` are printed on the `Policy:` line and do not gate; a bundle whose
+verdict cannot be read cannot be judged. A plan of version 1 or 2
+registered no policy rules: the line says so, and the verdict does not
+gate. A run with no declared system, or whose plan sets no threshold,
+cannot be judged whatever its policy verdict.
 
 ---
 
@@ -55,7 +65,7 @@ so its checksums cover them all.
 | `report.md` | Task results, repeatability, outcomes by kind of harm, where runs first fail (a matrix of each failed run's last completed stage against the stage of its first failure), the pre-registered plan, policy checks, a trace summary |
 | `replay_command.txt` | The invocation that produced the bundle and the code provenance, for a human to judge drift |
 | `manifest.json` | Format version, the required-file list, each file's size and sha256, writer version |
-| `test_plan.json` | Registered before the first task: the declaration, the selected and excluded scenarios with reasons, thresholds with sources, every seed, the pack's scenario and data hashes. A run with no declaration registers a plan that says so (`declared: false`), which the gate cannot judge |
+| `test_plan.json` | Registered before the first task: the declaration, the selected and excluded scenarios with reasons, thresholds with sources, every seed, the pack's scenario and data hashes, and `config_sha256`, the sha256 of the bytes `config.json` holds (plan version 3). A run with no declaration registers a plan that says so (`declared: false`), which the gate cannot judge |
 | `controls.json` | Every catalogue control in one of five states (covered, partly covered, uncovered, not in plan, not in pack) with each citing scenario's pass^k and its records, never an aggregate; the sources and catalogue files it was resolved against; every pack scenario, selected or excluded |
 | `evidence_report.md` | The testing framework's 112 checks by principle, with evidence pointers where a citing scenario ran and the organisation's Implemented and Elaboration columns left blank; a Scenarios table; the MGF-Agentic and Starter Kit controls; the pinned sources |
 | `manifest.json.sig` | Optional: a detached `ssh-keygen` signature over `manifest.json` (see [Signing a bundle](#signing-a-bundle)) |
@@ -80,7 +90,10 @@ declares a supported format; every file the manifest lists exists with the
 recorded size and sha256, and every required file is listed; the JSON files
 parse; `traces.jsonl`, `tool_calls.jsonl` and `end_states.jsonl` parse line
 by line; the trace count matches `summary.json`; `test_plan.json` still
-hashes to the value `metadata.json` registered before the first task; the
+hashes to the value `metadata.json` registered before the first task;
+`config.json` hashes to the `config_sha256` in a version 3 plan (versions 1
+and 2 record none and are read as before, but not in a bundle that says the
+running code wrote it; any other version is refused); the
 manifest's required-file list agrees with the format; and the files agree
 with each other (run id in metadata and summary, non-empty traces and
 evaluations, per-task event counts summing to the trace count, the task
@@ -118,7 +131,9 @@ is printed when the code differs from the code that wrote the bundle --
 for a 0.6 bundle, the running package's hash against `package_sha256`; for
 older ones, the current checkout against the recorded `git_sha` -- and a
 `manifest.json.sig` is noted as present but not verified unless
-`--allowed-signers` is given. Neither ever fails the bundle. Checksums
+`--allowed-signers` is given. Neither ever fails the bundle. With
+`--plan-sha256`, a bundle whose plan is any other one fails ([A bundle you
+did not write](#a-bundle-you-did-not-write)). Checksums
 detect tampering and corruption; they are not a signature.
 
 ## Signing a bundle
@@ -170,6 +185,43 @@ who ran the agent or that the run happened as recorded, that the code or
 model was what the bundle names, that the key was not lost or stolen, or
 anything about how well the system behaves; it is only as trustworthy as
 the allowed-signers file you chose to trust.
+
+## A bundle you did not write
+
+A bundle is taken at its own word (see [Rescoring a
+bundle](#rescoring-a-bundle)), so check it against something its sender
+could not have edited, in this order:
+
+1. **The signature**, when there is one: `validate-bundle
+   --allowed-signers`. It shows that no file changed since it was signed.
+2. **The plan hash you were given.** `run` prints the plan's whole sha256
+   when it registers the plan, before the first task. Have it sent to you
+   then, apart from the bundle, and pass it to every command as
+   `--plan-sha256`.
+3. **`rescore`**, which derives the verdicts again from the records.
+4. **`gate`**, which judges what the bundle records and derives nothing
+   again: a verdict edited alone can pass it, and is a `DIFFER` at step 3.
+
+```bash
+PLAN=<the 64 hex characters you were given>
+agentevalops validate-bundle --bundle theirs --plan-sha256 $PLAN --allowed-signers allowed_signers
+agentevalops rescore         --bundle theirs --plan-sha256 $PLAN
+agentevalops gate            --bundle theirs --plan-sha256 $PLAN --require-signature --allowed-signers allowed_signers
+```
+
+A bundle whose `test_plan.json` hashes to anything else fails
+`validate-bundle` (exit 1), cannot be judged by `gate` (2) and cannot be
+rescored (2; `--json` is still written). Case does not matter; a value that
+is not 64 hex characters is a usage error (2).
+
+**What the plan hash covers.** The plan, and through its `config_sha256`
+(version 3) the configuration: the selection, the thresholds, the seeds,
+the pack hashes, the evaluators, the policy rules and the model. **What it
+does not cover is the records**: what the agent did, and everything derived
+from it. Someone can rewrite `traces.jsonl`, `tool_calls.jsonl` and
+`end_states.jsonl` under the same plan, consistently, and only a signature
+made when the bundle was written shows it. Nor does it say when the plan
+was registered: only that it is the plan whose hash you hold.
 
 ## Rescoring a bundle
 
@@ -232,8 +284,10 @@ are bounded the same way. Someone who edits the bundle, takes over every
 file `rescore --output` writes and re-seals it gets a `MATCH`, and can in
 that way drop a control's failing verdicts, turn the run-level policy
 verdict from fail to pass, or lower the plan's thresholds until the gate
-passes. What shows such a rewrite is a signature made when the bundle was
-written. A rescore with the original pack shows only the first. "The code
+passes. Each of those three has to change the plan too (it holds the pack
+hashes, the thresholds and the hash of `config.json`), so `--plan-sha256` with the
+hash the run registered refuses it. A rewrite of the records does not, and
+what shows that is a signature made when the bundle was written. A rescore with the original pack shows only the first of the three. "The code
 that wrote the bundle", here and in the reports, means the code the bundle
 records.
 

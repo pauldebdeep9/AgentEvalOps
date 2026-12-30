@@ -11,6 +11,7 @@ plan, and with a declared one its selection.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,26 @@ def minimal_evidence(summary: RunSummary | None = None) -> EvidenceInputs:
             for task_id in task_ids
         },
     )
+
+
+def reregister(bundle: Path) -> str:
+    """Register *bundle*'s present ``config.json`` in its plan, and the plan
+    wherever the bundle records its hash (R47): for a test that edits the
+    config of a newly written bundle and is not about that. Returns the
+    plan's new hash. The manifest is the caller's to seal again."""
+    plan_path = bundle / "test_plan.json"
+    before = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+    plan = json.loads(plan_path.read_text("utf-8"))
+    config = (bundle / "config.json").read_bytes()
+    plan["config_sha256"] = hashlib.sha256(config).hexdigest()
+    plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    after = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+    for name in ("metadata.json", "controls.json", "replay_command.txt"):
+        path = bundle / name
+        text = path.read_text("utf-8")
+        assert before in text, name
+        path.write_text(text.replace(before, after), encoding="utf-8")
+    return after
 
 
 def end_states_for(summary: RunSummary) -> list[EndStateRecord]:

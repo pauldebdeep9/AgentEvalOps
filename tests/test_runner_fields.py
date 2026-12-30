@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bundle_inputs import minimal_evidence
+from bundle_inputs import minimal_evidence, reregister
 
 from agentevalops.agents.mock_runner import MockAgentRunner
 from agentevalops.benchmarks.toy.adapter import ToyBenchmarkAdapter
@@ -115,11 +115,15 @@ def test_validate_bundle_warns_on_a_null_runner_and_still_passes(
 
 
 def test_validate_bundle_warns_on_a_missing_runner_key(tmp_path: Path) -> None:
+    """The bundle stands in for an older writer's, which never wrote a
+    version "3" plan: the edited config is registered again (R47) only to
+    keep the stand-in valid."""
     bundle = _write(tmp_path, runner_id="mock", mock_trajectory=None)
     config_path = bundle / "config.json"
     config = json.loads(config_path.read_text("utf-8"))
     del config["runner_id"]
     config_path.write_text(json.dumps(config), encoding="utf-8")
+    reregister(bundle)
     write_manifest(bundle)
     result = validate_bundle(bundle)
     assert result.valid, result.errors

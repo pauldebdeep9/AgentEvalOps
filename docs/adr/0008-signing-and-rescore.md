@@ -276,6 +276,39 @@ build adds to the text:
      does not stop the run.
   4. **A run with no run id does not start.** `run_id: ""` sealed a bundle
      that `validate-bundle` refuses; it is now a configuration error.
+- **Amended 2026-12-30 (R47; owner): what the plan hash closes of decision
+  9.** A version "3" plan registers `config.json`'s hash (ADR-0007, as
+  amended), and `validate-bundle`, `gate` and `rescore` take the plan's own
+  hash from outside the bundle, as `--plan-sha256`.
+  1. **With nothing given, decision 9 stands.** Each of its three routes,
+     as a full consistent rewrite -- for the policy rules the plan's
+     `config_sha256` too -- still validates and reads `MATCH`. A partial
+     edit does less: `config.json` edited alone, or with every file
+     `rescore --output` writes taken over and the plan untouched, no longer
+     validates.
+  2. **Given the hash the run registered, all three are refused**:
+     `validate-bundle` exits 1, `gate` cannot judge (2), `rescore` cannot
+     rescore (2, its `--json` still written). Each route changes the plan:
+     the pack hashes and thresholds are in it, the policy rules under its
+     `config_sha256`; so are the selection, the seeds, the evaluators and
+     the model.
+  3. **It does not cover the records.** `traces.jsonl`, `tool_calls.jsonl`
+     and `end_states.jsonl`, and everything derived from them, can be
+     rewritten under the same plan. Only a signature made when the bundle
+     was written shows that. Nor does the hash say when the plan was
+     registered; that is as good as how the hash reached the reader.
+  4. **The gate still derives nothing again** (ADR-0005 D6, as amended).
+     `policy.json`'s verdict joins the verdict copies that, edited alone,
+     validate and pass the gate and are a `DIFFER` at rescore: R49.
+  5. **A new plan cannot be relabelled as an older one, short of a rewrite**
+     (from the review). Version "3" changed to "2", its hash put right in
+     `metadata.json` and `controls.json`, switched off what the plan
+     registered: a failed policy verdict passed the gate and rescore read
+     `MATCH`. A bundle that says the running package wrote it must have a
+     version "3" plan. One that names other code is read as an older
+     bundle, as R42 reads one without `refs_version`: with the recorded
+     package hash edited too it is `CODE_CHANGED` at rescore, and only a
+     signature or the plan hash shows it.
 - **Reviewed before it landed.** Four independent reviewers read the
   rescore slice through four lenses; one-line mutations of its rules showed
   ten of twelve surviving the first tests. Every confirmed finding was

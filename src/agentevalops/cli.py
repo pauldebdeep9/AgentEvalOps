@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -27,6 +28,27 @@ app = typer.Typer(
 #: What printing raises when the stream cannot take the text: a pipe whose
 #: reader has gone, a closed file, a character the terminal's encoding lacks.
 _PRINT_FAILURES = (OSError, ValueError)
+
+
+def _sha256_given(value: str | None) -> str | None:
+    """A sha256 as an option takes it: 64 hex characters, in either case."""
+    if value is None:
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{64}", value) is None:
+        raise typer.BadParameter("a sha256 is 64 hex characters")
+    return value.lower()
+
+
+#: R47: the plan checked from outside the bundle.
+PlanSha256 = Annotated[
+    str | None,
+    typer.Option(
+        "--plan-sha256",
+        callback=_sha256_given,
+        help="The whole sha256 `run` printed when it registered the plan: "
+        "refuse a bundle whose test_plan.json is any other plan.",
+    ),
+]
 
 
 @app.command()
@@ -60,6 +82,7 @@ def run(
 ) -> None:
     """Run an evaluation from a YAML config file."""
     import asyncio
+    import copy
 
     from agentevalops.bundles.constants import (
         REQUIRED_BUNDLE_FILES,
@@ -87,6 +110,25 @@ def run(
     except ConfigurationError as exc:
         typer.echo(f"Configuration error: {exc}", err=True)
         raise typer.Exit(code=1)
+
+    # R47: what config.json will hold, copied before anything can change it:
+    # the plan registers the hash of its rendering, and the bundle's file is
+    # rendered from the same copy on every exit path.
+    recorded: dict[str, Any] = copy.deepcopy(
+        {
+            "run_config": loaded.run_config,
+            "policy_spec": loaded.policy_spec,
+            "config_name": str(config),
+            "benchmark_id": loaded.benchmark_id,
+            "benchmark_scenario": loaded.benchmark_scenario,
+            "benchmark_options": loaded.benchmark_options,
+            "runner_id": loaded.runner_id,
+            "mock_trajectory": (
+                loaded.mock_trajectory if loaded.runner_id == "mock" else None
+            ),
+            "evaluators": loaded.evaluators,
+        }
+    )
 
     # docs/adr/0006 D25: the benchmark validates its own options -- built by
     # the same function rescore rebuilds it with (registry.build_benchmark).
@@ -191,10 +233,13 @@ def run(
             # docs/adr/0005 D6: the plan is on disk and hashed before the
             # first task runs; a run that cannot register its plan does not
             # start. The hash goes to metadata.json with the bundle.
-            from agentevalops.plans import write_plan
+            from agentevalops.bundles.writer import render_config
+            from agentevalops.plans import register_plan
 
             try:
-                plan_sha256 = write_plan(output, plan)
+                plan, plan_sha256 = register_plan(
+                    output, plan, render_config(**recorded)
+                )
             except OSError as exc:
                 typer.echo(
                     f"Cannot write {TEST_PLAN_FILENAME} to '{output}': {exc}. "
@@ -209,14 +254,14 @@ def run(
                 if plan.declared:
                     typer.echo(
                         f"Test plan registered: {output / TEST_PLAN_FILENAME} "
-                        f"(sha256 {plan_sha256[:12]}...); {len(plan.selected)} of "
+                        f"(sha256 {plan_sha256}); {len(plan.selected)} of "
                         f"{len(plan.selected) + len(plan.excluded)} scenarios "
                         "selected"
                     )
                 else:
                     typer.echo(
                         f"Test plan registered: {output / TEST_PLAN_FILENAME} "
-                        f"(sha256 {plan_sha256[:12]}...); no system declared, "
+                        f"(sha256 {plan_sha256}); no system declared, "
                         f"{len(plan.selected)} tasks"
                     )
         # Streams traces to <output>/traces.jsonl as they happen, so a hard
@@ -294,26 +339,16 @@ def run(
         # bundle files before the run started; the only file that may exist
         # now is traces.jsonl, written live by LocalTraceStore during the run.
         BundleWriter(output, overwrite=True).write(
-            run_config=loaded.run_config,
+            **recorded,
             summary=summary,
             all_events=all_events,
-            policy_spec=loaded.policy_spec,
-            config_name=str(config),
-            benchmark_id=loaded.benchmark_id,
-            benchmark_scenario=loaded.benchmark_scenario,
             status=status,
-            benchmark_options=loaded.benchmark_options,
             tool_calls=orchestrator.tool_call_records,
             end_states=orchestrator.end_states,
             scenario_info=scenario_info,
             test_plan_sha256=plan_sha256,
             plan=plan,
             evidence=EvidenceInputs(catalogue=load_catalogue(), scenarios=descriptors),
-            runner_id=loaded.runner_id,
-            mock_trajectory=(
-                loaded.mock_trajectory if loaded.runner_id == "mock" else None
-            ),
-            evaluators=loaded.evaluators,
         )
 
     def _degraded_summary() -> tuple[RunSummary, list[TraceEvent]]:
@@ -547,9 +582,12 @@ def validate_bundle(
             "against it; a missing or bad signature fails validation.",
         ),
     ] = None,
+    plan_sha256: PlanSha256 = None,
 ) -> None:
     """Validate the structural integrity of a saved result bundle."""
-    _run_validate_bundle(bundle, allowed_signers=allowed_signers)
+    _run_validate_bundle(
+        bundle, allowed_signers=allowed_signers, plan_sha256=plan_sha256
+    )
 
 
 @app.command()
@@ -574,6 +612,7 @@ def rescore(
             "has no plan and no manifest.",
         ),
     ] = None,
+    plan_sha256: PlanSha256 = None,
 ) -> None:
     """Derive a bundle's verdicts again from its own records with the
     running code, and compare (docs/adr/0008 R1-R6).
@@ -643,7 +682,8 @@ def rescore(
         cannot(f"cannot use the paths given: {exc}")
     json_checked.append(True)
     try:
-        result = rescore_bundle(bundle)
+        given = {} if plan_sha256 is None else {"plan_sha256": plan_sha256}
+        result = rescore_bundle(bundle, **given)
     except RescoreError as exc:
         cannot(str(exc))
     except Exception as exc:  # noqa: BLE001 - never read as DIFFER's exit 1
@@ -850,17 +890,21 @@ def gate(
             help="An ssh-keygen allowed-signers file to verify the signature with.",
         ),
     ] = None,
+    plan_sha256: PlanSha256 = None,
 ) -> None:
     """Judge a bundle against its pre-registered plan; fails closed.
 
     Exit 0 when every hard gate is met over scenarios that were all
     evaluated; 1 when any hard gate is below its threshold, has a
-    not-evaluated scenario, or ran no scenario; 2 when the gate cannot
-    judge (no bundle, an invalid or tampered bundle, no registered plan,
+    not-evaluated scenario, or ran no scenario, or when the run-level policy
+    verdict is fail and the plan registered the policy rules (R47); 2 when
+    the gate cannot judge (no bundle, an invalid or tampered bundle, no
+    registered plan, a registered policy verdict that cannot be read,
     no threshold, or a run that did not follow its plan). A comparative
     threshold is reported and never gates (docs/adr/0005 D6; ROADMAP R27).
     With --require-signature, a bundle whose signature does not verify
-    against --allowed-signers cannot be judged either (docs/adr/0008 V2).
+    against --allowed-signers cannot be judged either (docs/adr/0008 V2);
+    with --plan-sha256, nor can one whose plan is another.
     """
     from agentevalops.bundles.constants import TEST_PLAN_FILENAME
     from agentevalops.bundles.reader import BundleReader
@@ -882,7 +926,9 @@ def gate(
         cannot(f"bundle path not found: {bundle}")
     if require_signature and allowed_signers is None:
         cannot("--require-signature needs --allowed-signers")
-    validation = _validate(bundle, allowed_signers=allowed_signers)
+    validation = _validate(
+        bundle, allowed_signers=allowed_signers, plan_sha256=plan_sha256
+    )
     if not validation.valid:
         for error in validation.errors:
             typer.echo(f"  ! {error}", err=True)
@@ -901,7 +947,7 @@ def gate(
             "sha256 metadata.json records (docs/adr/0005 D6)"
         )
     try:
-        result = judge(plan, summary)
+        result = judge(plan, summary, loaded.policy)
     except GateError as exc:
         cannot(str(exc))
     typer.echo(f"Bundle:  {bundle.resolve()}")
@@ -925,6 +971,7 @@ def gate(
             )
             + f")  pass^k {observed} ({line.passed}/{line.scenarios})  {line.verdict}"
         )
+    typer.echo(f"Policy:  {result.policy}")
     if result.passed:
         typer.echo("GATE: PASS")
         raise typer.Exit(code=EXIT_PASS)
@@ -934,7 +981,12 @@ def gate(
     raise typer.Exit(code=EXIT_FAIL)
 
 
-def _run_validate_bundle(bundle: Path, *, allowed_signers: Path | None = None) -> None:
+def _run_validate_bundle(
+    bundle: Path,
+    *,
+    allowed_signers: Path | None = None,
+    plan_sha256: str | None = None,
+) -> None:
     """Shared body for ``validate-bundle`` and its ``replay`` alias.
 
     Kept as one function (not two commands each calling ``validate_bundle``
@@ -948,7 +1000,9 @@ def _run_validate_bundle(bundle: Path, *, allowed_signers: Path | None = None) -
         typer.echo(f"Bundle path not found: {bundle}", err=True)
         raise typer.Exit(code=1)
 
-    result = _validate(bundle, allowed_signers=allowed_signers)
+    result = _validate(
+        bundle, allowed_signers=allowed_signers, plan_sha256=plan_sha256
+    )
     _print_validation_result(bundle, result)
     if not result.valid:
         raise typer.Exit(code=1)

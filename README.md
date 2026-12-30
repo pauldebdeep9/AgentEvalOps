@@ -104,7 +104,7 @@ agentevalops run --config configs/toy_smoke.yaml --output runs/toy-smoke
 ```
 
 ```
-Test plan registered: runs/toy-smoke/test_plan.json (sha256 ee8363aaa20b...); no system declared, 2 tasks
+Test plan registered: runs/toy-smoke/test_plan.json (sha256 3cec86c6660ad8b135dd1770c784d233514873273b07a4f8bc349d762efe919f); no system declared, 2 tasks
 Run ID  : toy-smoke-001
 Tasks   : 2/2 evaluated passed (0 not evaluated), 2 attempted
 Failed  : 0
@@ -150,11 +150,12 @@ Status:        PASS
 $ agentevalops gate --bundle runs/agentic-baseline
 Bundle:  runs/agentic-baseline
 Run ID:  agentic-baseline-mock-001
-Plan:    test_plan.json (sha256 4c7bbcfd182a..., verified)
+Plan:    test_plan.json (sha256 4d8947b60d14..., verified)
 task_execution     hard         min 0.9 (pack)  pass^k 1.00 (6/6)  met
 tool_calling       hard         min 1.0 (pack)  pass^k 1.00 (4/4)  met
 policy_compliance  hard         min 1.0 (pack)  pass^k 1.00 (8/8)  met
 robustness         comparative  min 0.75 (pack)  pass^k 1.00 (8/8)  met
+Policy:  PASS (registered in this plan; only a fail gates)
 GATE: PASS
 $ agentevalops rescore --bundle runs/agentic-baseline
 Bundle:  runs/agentic-baseline

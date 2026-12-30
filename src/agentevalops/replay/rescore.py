@@ -78,6 +78,7 @@ from agentevalops.core.schemas import (
     TraceEvent,
     TraceEventKind,
 )
+from agentevalops.core.text import printable
 from agentevalops.orchestration.verdicts import (
     close_summary,
     is_carried,
@@ -220,11 +221,12 @@ class Rescore:
         return EXIT_CODES[self.outcome]
 
 
-def rescore(bundle: Path) -> Rescore:
-    """Rescore the bundle at *bundle*. Raises ``RescoreError`` when it
+def rescore(bundle: Path, *, plan_sha256: str | None = None) -> Rescore:
+    """Rescore the bundle at *bundle*, whose plan must hash to *plan_sha256*
+    when it is given (R47). Raises ``RescoreError`` when it
     cannot be rescored, for whatever reason: nothing after validation ends
     in any other exception."""
-    validation = validate_bundle(bundle)
+    validation = validate_bundle(bundle, plan_sha256=plan_sha256)
     if not validation.valid:
         raise RescoreError(
             f"the bundle does not validate ({len(validation.errors)} error(s)); "
@@ -895,15 +897,9 @@ def write_replacing(path: Path, data: bytes) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _plain(text: str) -> str:
-    """*text* with every non-printable character escaped: the bundle's own
-    strings never reach a terminal as control sequences."""
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
-
-
 def _show(value: Any) -> str:
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
-    text = _plain(text)
+    text = printable(text)
     return text if len(text) <= 120 else text[:117] + "..."
 
 
@@ -925,7 +921,7 @@ def render_text(result: Rescore) -> str:
     """What ``agentevalops rescore`` prints. No clock, and no path but the
     bundle's as given: two rescores of one bundle print the same."""
     lines = [
-        f"Bundle:  {_plain(str(result.bundle))}",
+        f"Bundle:  {printable(str(result.bundle))}",
         f"Layer:   {LAYER} (the recorded tool calls, end states and agent events "
         "judged again; the agent is not run)",
         "Code:    " + ("changed" if result.code_changed else "unchanged"),
@@ -940,10 +936,10 @@ def render_text(result: Rescore) -> str:
                 f"  {item.name:22s} differs: recorded {_show(item.recorded)}, "
                 f"running {_show(item.running)}"
             )
-    lines.append(f"Refs:    {_plain(result.refs_era)}")
+    lines.append(f"Refs:    {printable(result.refs_era)}")
     lines.append(verdict_line(result))
     lines += [
-        f"  ! {_plain(d.where)}: {d.field} recorded {_show(d.recorded)}, "
+        f"  ! {printable(d.where)}: {d.field} recorded {_show(d.recorded)}, "
         f"rescored {_show(d.rescored)}"
         for d in result.verdicts
     ]
@@ -954,14 +950,15 @@ def render_text(result: Rescore) -> str:
         lines.append(f"  recorded: {_show(d.recorded)}")
         lines.append(f"  rescored: {_show(d.rescored)}")
     lines += [
-        f"  note: {_plain(d.where)}: {d.field} recorded {_show(d.recorded)}, "
+        f"  note: {printable(d.where)}: {d.field} recorded {_show(d.recorded)}, "
         f"rescored {_show(d.rescored)} (shown, does not decide)"
         for d in result.notes
     ]
     lines += [
-        f"  note: catalogue file {_plain(n.file)}: {len(n.controls)} control(s) with "
-        "no row in the bundle, the file not recorded by the bundle under its present "
-        "sha256, and no scenario of the running pack citing them (shown, do not decide)"
+        f"  note: catalogue file {printable(n.file)}: {len(n.controls)} control(s) "
+        "with no row in the bundle, the file not recorded by the bundle under its "
+        "present sha256, and no scenario of the running pack citing them "
+        "(shown, do not decide)"
         for n in result.without_a_row
     ]
     if result.differing_files:
@@ -971,7 +968,7 @@ def render_text(result: Rescore) -> str:
     else:
         lines.append("Files:    every recomputed file is byte-identical")
     lines.append("Carried (taken as recorded, not recomputed):")
-    lines += [f"  - {_plain(c)}" for c in result.carried] or ["  - nothing"]
+    lines += [f"  - {printable(c)}" for c in result.carried] or ["  - nothing"]
     if result.outcome == "CODE_CHANGED":
         under = "reproduce" if result.verdicts_reproduce else "do not reproduce"
         lines.append(

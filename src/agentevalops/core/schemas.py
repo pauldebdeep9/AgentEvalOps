@@ -562,6 +562,13 @@ class RunPlan:
     run executes and sets no threshold. ``data_sha256`` is the pack's data
     hash (``DataHashed``), ``None`` when the pack names none.
 
+    Plan version "3" (R47) adds ``config_sha256``: the sha256 of the bytes
+    the bundle's ``config.json`` will hold -- the policy rules, the
+    evaluators, the model and all else that file records -- so what the run is
+    judged by is fixed before it runs too. ``None`` until the plan is
+    registered (``plans.io.register_plan``), and in a plan of version "1"
+    or "2".
+
     ``system`` is the declaration as loaded; ``scenarios_sha256`` is the
     hash of the pack's scenarios as loaded, so a pack edit after the plan
     shows. ``seeds`` holds every (task, repetition) seed D6 derives.
@@ -593,6 +600,7 @@ class RunPlan:
     uncovered_tools: tuple[str, ...]
     declared: bool = True
     data_sha256: str | None = None
+    config_sha256: str | None = None
 
 
 # ---------------------------------------------------------------------------

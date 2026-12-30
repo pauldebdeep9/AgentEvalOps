@@ -97,6 +97,11 @@ END_STATES_FILENAME: str = "end_states.jsonl"
 #: metadata.json's ``test_plan_sha256`` holds it to the registered hash.
 TEST_PLAN_FILENAME: str = "test_plan.json"
 
+#: The plan versions this code reads (R47). The first two registered nothing
+#: of config.json; from "3" a plan's ``config_sha256`` is its hash.
+PLAN_VERSIONS_WITHOUT_CONFIG: tuple[str, ...] = ("1", "2")
+PLAN_VERSION_WITH_CONFIG: str = "3"
+
 #: Control coverage (docs/adr/0007 D5) and the evidence report (D7):
 #: required from format 0.6.
 CONTROLS_FILENAME: str = "controls.json"

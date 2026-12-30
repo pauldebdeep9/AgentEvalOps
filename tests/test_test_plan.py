@@ -479,7 +479,7 @@ def test_the_plan_file_round_trips_and_hashes_its_bytes(tmp_path: Path) -> None:
     path = tmp_path / TEST_PLAN_FILENAME
     assert digest == hashlib.sha256(path.read_bytes()).hexdigest() == plan_sha256(path)
     doc = read_plan(tmp_path)
-    assert doc["plan_version"] == "2"
+    assert doc["plan_version"] == "3"
     assert doc["declared"] is True
     assert doc["selected"] == SCENARIO_IDS
     assert doc["repetitions"] == 3 and doc["seed"] == 11
@@ -705,7 +705,7 @@ def test_a_toy_run_registers_the_undeclared_plan_and_validates(
     assert metadata["test_plan_sha256"] == plan_sha256(plan_path)
     doc = read_plan(out)
     assert doc is not None
-    assert (doc["plan_version"], doc["declared"]) == ("2", False)
+    assert (doc["plan_version"], doc["declared"]) == ("3", False)
     assert doc["system"] is None and doc["system_path"] is None
     assert doc["pack"] is None and doc["system_sha256"] is None
     assert doc["selected"] == ["toy-001", "toy-002"]

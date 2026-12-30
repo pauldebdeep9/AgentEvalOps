@@ -115,7 +115,7 @@ result_bundle/
 ├── end_states.jsonl       # each task run's tool-environment end state
 │
 │   # added at format 0.6 — ADR-0005 D6, ADR-0007 (R28)
-├── test_plan.json         # every bundle (plan version 2; an undeclared run writes a minimal one); hashed before the run
+├── test_plan.json         # every bundle (plan version 3: it holds config.json's hash; an undeclared run writes a minimal one); hashed before the run
 ├── controls.json          # control coverage, computed from executed, evaluated scenarios
 ├── evidence_report.md     # every testing-framework check: evidence pointers; answers left to the organisation
 └── manifest.json.sig      # optional until R29 signs it: detached signature over manifest.json

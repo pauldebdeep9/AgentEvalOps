@@ -9,6 +9,22 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **The rules a run is judged by are registered before it runs**
+  (2026-12-30; R47). A new plan (`plan_version` "3") records
+  `config_sha256`, the hash of the bundle's `config.json`: the policy
+  rules, the evaluators, the model and all else that file records.
+  `validate-bundle` holds the file to it. The bundle format stays 0.6, and
+  version 1 and 2 plans are read as before.
+- **`--plan-sha256` on `validate-bundle`, `gate` and `rescore`**
+  (2026-12-30; R47): check a bundle's plan against a hash from outside the
+  bundle. `run` now prints the plan's whole sha256 when it registers it,
+  not the first 12 characters.
+- **A failed run-level policy verdict fails the gate** (2026-12-30; R47),
+  when the plan registered the policy rules; the reason line gives the
+  checker's notes. **Behaviour change:** a new run that meets every
+  threshold but fails its policy, its cost ceiling included, was
+  `GATE: PASS` and is now `GATE: FAIL`. `gate` prints a `Policy:` line for
+  every bundle; under an older plan the verdict is shown and does not gate.
 - **Triage, `agentevalops triage`** (2026-11-09; R38 complete: `dad2c25`,
   `102c484`, `dc46670` and the close-out, each green on CI and Package).
   Walks a seeded sample of a bundle's task runs -- every failed run and a

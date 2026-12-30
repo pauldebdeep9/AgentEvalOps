@@ -47,6 +47,8 @@ from agentevalops.bundles.constants import (
     MANIFEST_FILENAME,
     MANIFEST_SIGNATURE_FILENAME,
     PACKAGE_HASH_FROM,
+    PLAN_VERSION_WITH_CONFIG,
+    PLAN_VERSIONS_WITHOUT_CONFIG,
     TEST_PLAN_FILENAME,
     TOOL_CALLS_FILENAME,
     format_tuple,
@@ -129,6 +131,58 @@ def _evidence_pack_checks(loaded: LoadedBundle) -> list[str]:
                         f"{ref!r}, which is not a line of end_states.jsonl"
                     )
     return errors
+
+
+def _config_check(
+    plan_path: Path, config_path: Path, *, registered: bool, by_this_code: bool
+) -> list[str]:
+    """R47: the plan holds ``config.json``. A plan of version "1" or "2"
+    registered nothing of it and is read as before; a version "3" plan's
+    ``config_sha256`` is the hash of the file's bytes. No other version is
+    one this code can read, so a *registered* one is refused rather than
+    taken for one that holds nothing.
+
+    *by_this_code*: the bundle says the running package wrote it, and that
+    package writes version "3" only -- so an older version there is a new
+    plan relabelled, which would switch off what it registered.
+
+    Both files are read here, on their own, so no other file of the bundle
+    can keep the check from running."""
+    try:
+        plan = parse_json(read_text(plan_path), TEST_PLAN_FILENAME)
+        config = config_path.read_bytes()
+    except (ValueError, OSError):
+        return []  # checks 2 and 8 report a file that is missing or unreadable
+    version = plan.get("plan_version") if isinstance(plan, dict) else None
+    if version in PLAN_VERSIONS_WITHOUT_CONFIG:
+        if by_this_code:
+            return [
+                f"{TEST_PLAN_FILENAME}: plan_version is {version!r}, but the code "
+                "metadata.json says wrote this bundle writes version "
+                f"{PLAN_VERSION_WITH_CONFIG!r}"
+            ]
+        return []
+    if version != PLAN_VERSION_WITH_CONFIG:
+        if not registered:
+            return []  # check 10b warns: nothing holds this file to a run
+        return [
+            f"{TEST_PLAN_FILENAME}: plan_version {version!r} is not one this "
+            "code reads"
+        ]
+    expected = plan.get("config_sha256")
+    if expected is None:
+        return [
+            f"{TEST_PLAN_FILENAME} records no config_sha256, which a version "
+            f"{version} plan must: nothing holds config.json to the plan"
+        ]
+    actual = _sha256_bytes(config)
+    if expected != actual:
+        return [
+            "config.json is not the configuration the plan registered: "
+            f"{TEST_PLAN_FILENAME} records sha256 {expected!r}, the file "
+            f"hashes to {actual}"
+        ]
+    return []
 
 
 def _points_at(ref: Any, lines: list[dict[str, Any]]) -> bool:
@@ -400,7 +454,10 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def validate_bundle(
-    bundle_path: Path, *, allowed_signers: Path | None = None
+    bundle_path: Path,
+    *,
+    allowed_signers: Path | None = None,
+    plan_sha256: str | None = None,
 ) -> BundleValidationResult:
     """Validate the bundle at *bundle_path* and return a structured result.
 
@@ -410,6 +467,11 @@ def validate_bundle(
     ----------
     bundle_path:
         Path to a directory previously written by ``BundleWriter``.
+    allowed_signers:
+        Verify the manifest's signature against this file.
+    plan_sha256:
+        The hash of the plan the run is known to have registered, from
+        outside the bundle (R47): ``test_plan.json`` must hash to it.
 
     Returns
     -------
@@ -742,6 +804,32 @@ def validate_bundle(
             f"{TEST_PLAN_FILENAME} is present but metadata.json records no "
             "test_plan_sha256: the plan is not registered, and nothing holds "
             "the file to what the run was going to test"
+        )
+
+    # R47: the plan checked from outside the bundle, against the hash the
+    # caller was given; what the bundle records of itself has no say.
+    if plan_sha256 is not None:
+        found = (
+            f"hashes to {_sha256_bytes(plan_path.read_bytes())}"
+            if plan_path.is_file()
+            else "is missing"
+        )
+        if found != f"hashes to {plan_sha256}":
+            # First: a reader shown one error is shown the one they asked for.
+            errors.insert(
+                0,
+                f"{TEST_PLAN_FILENAME} is not the plan whose sha256 was given: "
+                f"expected {plan_sha256}, the bundle's {found}",
+            )
+    if plan_path.exists():
+        errors.extend(
+            _config_check(
+                plan_path,
+                bundle_path / "config.json",
+                registered=registered_plan_sha is not None,
+                by_this_code=bundle_package_sha is not None
+                and bundle_package_sha == _current_package_sha256(),
+            )
         )
 
     # ------------------------------------------------------------------ #

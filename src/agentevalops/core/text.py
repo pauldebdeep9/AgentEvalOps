@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, TypeVar, cast
 
-__all__ = ["REPLACEMENT", "well_formed"]
+__all__ = ["REPLACEMENT", "printable", "well_formed"]
 
 T = TypeVar("T")
 
@@ -37,6 +37,13 @@ def well_formed(value: T) -> T:
     one, is gone through once and stays shared (R48).
     """
     return cast(T, _repaired(value, {}) if _holds_one(value) else value)
+
+
+def printable(text: str) -> str:
+    """*text* with every non-printable character escaped: a bundle's own
+    strings never reach a terminal as control sequences or as lines of
+    their own."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
 
 
 def _character(match: re.Match[str]) -> str:

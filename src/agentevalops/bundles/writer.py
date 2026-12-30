@@ -29,6 +29,7 @@ content files.  ``manifest.json`` is not checksummed inside itself.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -69,7 +70,7 @@ from agentevalops.core.schemas import (
 )
 from agentevalops.plans.builder import undeclared_plan
 from agentevalops.plans.coverage import EvidenceInputs, control_coverage
-from agentevalops.plans.io import write_plan
+from agentevalops.plans.io import register_plan
 from agentevalops.reports.evidence import render_evidence_report
 from agentevalops.reports.markdown import render_report
 
@@ -251,13 +252,13 @@ def render_bundle(
         "metadata.json": _metadata(
             run_config, summary, status, stamp, test_plan_sha256
         ),
-        "config.json": _config(
+        "config.json": render_config(
             run_config,
-            policy_spec,
-            config_name,
-            benchmark_id,
-            benchmark_scenario,
-            benchmark_options or {},
+            policy_spec=policy_spec,
+            config_name=config_name,
+            benchmark_id=benchmark_id,
+            benchmark_scenario=benchmark_scenario,
+            benchmark_options=benchmark_options,
             runner_id=runner_id,
             mock_trajectory=mock_trajectory,
             evaluators=evaluators,
@@ -317,18 +318,22 @@ def _metadata(
     )
 
 
-def _config(
+def render_config(
     run_config: RunConfig,
+    *,
     policy_spec: PolicySpec | None,
     config_name: str,
-    benchmark_id: str = "",
-    benchmark_scenario: str = "",
-    benchmark_options: Mapping[str, Any] | None = None,
-    *,
-    runner_id: str | None = None,
-    mock_trajectory: str | None = None,
-    evaluators: Sequence[str] = (),
+    benchmark_id: str,
+    benchmark_scenario: str,
+    benchmark_options: Mapping[str, Any] | None,
+    runner_id: str | None,
+    mock_trajectory: str | None,
+    evaluators: Sequence[str],
 ) -> bytes:
+    """The bytes of ``config.json``: the one rendering, for the plan's
+    ``config_sha256`` before the first task, for the bundle's file, and for
+    ``rescore`` (R47). Nothing has a default, so no caller can leave a
+    field out and hash another file."""
     data: dict[str, Any] = {
         "config_name": config_name,
         "run_config": run_config,
@@ -513,7 +518,8 @@ class BundleWriter:
         gets the undeclared plan, built from the run config and the
         summary's task ids, written as ``test_plan.json`` and registered;
         a caller that passes a plan without its registered hash gets it
-        written and registered here.
+        written and registered here, with the hash of the ``config.json``
+        this call writes (R47).
 
         ``runner_id``, ``mock_trajectory`` and ``evaluators`` (D4) go to
         ``config.json``; the reports call a run scripted by ``runner_id``.
@@ -527,7 +533,11 @@ class BundleWriter:
         ``test_plan.json`` the caller registered before the first task ran,
         recorded in metadata.json so the validator can hold the file to it.
         The writer never touches the plan file itself. ``plan`` is the same
-        plan as built, for the report to repeat (content, not shape).
+        plan as registered (``plans.register_plan``, which puts the hash of
+        ``config.json`` in it), for the report to repeat (content, not
+        shape). A plan that registered another ``config.json`` than this
+        call would write, or none, is a ``BundleError`` before anything is
+        written: the bundle would not validate (R47).
 
         ``status`` (docs/adr/0002, Axis 4): the caller's own knowledge of
         *why* it's writing right now -- ``"sealed"`` for a normal run that
@@ -540,6 +550,7 @@ class BundleWriter:
         populated one are the same shape, so the caller must say which.
         """
         self._prepare_dir()
+        evaluators = tuple(evaluators)
         if plan is None:
             task_ids = dict.fromkeys(str(r.task_id) for r in summary.task_results)
             plan = undeclared_plan(
@@ -550,7 +561,18 @@ class BundleWriter:
             )
             test_plan_sha256 = None
         if test_plan_sha256 is None:
-            test_plan_sha256 = write_plan(self._dir, plan)
+            config = render_config(
+                run_config,
+                policy_spec=policy_spec,
+                config_name=config_name,
+                benchmark_id=benchmark_id,
+                benchmark_scenario=benchmark_scenario,
+                benchmark_options=benchmark_options,
+                runner_id=runner_id,
+                mock_trajectory=mock_trajectory,
+                evaluators=evaluators,
+            )
+            plan, test_plan_sha256 = register_plan(self._dir, plan, config)
         # Captured once and threaded through -- metadata.json, both reports
         # and replay_command.txt must agree by construction (one source of
         # truth), not by independent probes that could observe different
@@ -589,6 +611,12 @@ class BundleWriter:
             end_states=end_states or (),
             scenario_info=scenario_info,
         )
+        if plan.config_sha256 != hashlib.sha256(files["config.json"]).hexdigest():
+            raise BundleError(
+                "the plan did not register the config.json this run writes; "
+                "register the plan with plans.register_plan and "
+                "bundles.writer.render_config, or pass no test_plan_sha256"
+            )
         for name, data in files.items():
             (self._dir / name).write_bytes(data)
         # Manifest is written last so checksums cover all content files.

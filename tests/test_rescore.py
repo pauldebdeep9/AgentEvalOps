@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bundle_inputs import reregister
 from reference_bundles import (
     KINDS,
     Reference,
@@ -309,6 +310,7 @@ def test_a_benchmark_that_is_not_installed_cannot_be_rescored(
     config = json.loads((bundle / "config.json").read_text("utf-8"))
     config["benchmark_id"] = "no-such-benchmark"
     (bundle / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
+    reregister(bundle)
     write_manifest(bundle)
     assert validate_bundle(bundle).errors == []
     result = _rescore(bundle)
@@ -1564,11 +1566,12 @@ def _edit_plan(bundle: Path, change: Any) -> None:
     write_manifest(bundle)
 
 
-def _rewritten(bundle: Path, derived: Path, allowed: Path) -> Any:
+def _rewritten(bundle: Path, derived: Path, allowed: Path, registered: str) -> Any:
     """Finish a consistent rewrite of the edited *bundle*: every file
     `rescore --output` writes taken over, and re-sealed. It validates, it is
     a MATCH with every recomputed file byte-identical, and the signature
-    made before the edit no longer verifies."""
+    made before the edit no longer verifies. Given *registered*, the hash of
+    the plan the run registered, every command refuses it (R47)."""
     _rescore(bundle, "--output", str(derived))
     for file in derived.iterdir():
         (bundle / file.name).write_bytes(file.read_bytes())
@@ -1580,6 +1583,12 @@ def _rewritten(bundle: Path, derived: Path, allowed: Path) -> Any:
     assert "Files:    every recomputed file is byte-identical" in result.output
     unsigned = validate_bundle(bundle, allowed_signers=allowed)
     assert any(e.startswith("Signature not verified") for e in unsigned.errors)
+    for command, code in (("validate-bundle", 1), ("gate", 2), ("rescore", 2)):
+        refused = CliRunner().invoke(
+            app, [command, "--bundle", str(bundle), "--plan-sha256", registered]
+        )
+        assert refused.exit_code == code, refused.output
+        assert "is not the plan whose sha256 was given" in refused.output
     return result
 
 
@@ -1609,7 +1618,9 @@ def test_a_rewrite_by_the_pack_hashes_is_a_match_the_original_pack_shows(
                 data_sha256=pack_data_sha256(pack),
             ),
         )
-        result = _rewritten(bundle, home / "derived", allowed)
+        result = _rewritten(
+            bundle, home / "derived", allowed, honest["test_plan.json"]
+        )
         assert DROPPED not in result.output
     now = _hashes(bundle)
     for name in ("summary.json", "evaluations.json", "policy.json", *RECORD_FILES):
@@ -1624,7 +1635,8 @@ def test_a_rewrite_of_the_policy_rules_turns_a_failed_policy_verdict_to_pass(
 ) -> None:
     """Accepted behaviour, a known limit (R44, decision 9): the run-level
     policy rules are read from the bundle's own config.json. Edited alone
-    they are a DIFFER; with the files rewritten, a MATCH."""
+    they no longer validate: the plan registered them (R47). With the plan
+    edited too they are a DIFFER; with the files rewritten, a MATCH."""
     import fast_yaml
 
     doc = fast_yaml.safe_load(
@@ -1653,9 +1665,17 @@ def test_a_rewrite_of_the_policy_rules_turns_a_failed_policy_verdict_to_pass(
     )
     write_manifest(bundle)
     alone = _rescore(bundle)
-    assert alone.exit_code == 1, alone.output
-    assert "  ! policy: verdict recorded fail, rescored pass" in alone.output
-    _rewritten(bundle, home / "derived", allowed)
+    assert alone.exit_code == 2, alone.output
+    assert "is not the configuration the plan registered" in alone.output
+    # In the writer's own bytes: the plan holds the file `rescore` renders.
+    with (bundle / "config.json").open("a", encoding="utf-8") as file:
+        file.write("\n")
+    reregister(bundle)
+    write_manifest(bundle)
+    with_the_plan = _rescore(bundle)
+    assert with_the_plan.exit_code == 1, with_the_plan.output
+    assert "  ! policy: verdict recorded fail, rescored pass" in with_the_plan.output
+    _rewritten(bundle, home / "derived", allowed, honest["test_plan.json"])
     assert verdict() == "pass"
     now = _hashes(bundle)
     assert [now[n] for n in RECORD_FILES] == [honest[n] for n in RECORD_FILES]
@@ -1693,7 +1713,7 @@ def test_a_rewrite_of_the_thresholds_turns_a_failed_gate_to_pass(
     assert validate_bundle(bundle).errors == []
     assert _gate(bundle).exit_code == 0
     assert _last(_rescore(bundle)) == "RESCORE: DIFFER"
-    _rewritten(bundle, home / "derived", allowed)
+    _rewritten(bundle, home / "derived", allowed, honest["test_plan.json"])
     passed = _gate(bundle)
     assert passed.exit_code == 0 and "GATE: PASS" in passed.output, passed.output
     refused = _gate(bundle, *require)

@@ -20,7 +20,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from bundle_inputs import minimal_evidence, runner_fields
+from bundle_inputs import minimal_evidence, reregister, runner_fields
 
 from agentevalops.bundles.reader import BundleReader
 from agentevalops.bundles.validator import validate_bundle
@@ -176,6 +176,10 @@ def _write_legacy_v02_bundle(tmp_path: Path) -> Path:
     from config.json's run_config, and roll both version-string literals
     back to "0.2" -- recomputing checksums against the *edited* content by
     hand, same discipline as _write_legacy_bundle above.
+
+    A real "0.2" writer never wrote a version "3" plan, or any plan: the
+    edited config is registered again in the one this bundle has (R47) only
+    to keep the stand-in valid.
     """
     run_id = RunId("legacy-v02-001")
     run_config = RunConfig(
@@ -233,6 +237,7 @@ def _write_legacy_v02_bundle(tmp_path: Path) -> Path:
     config_path.write_text(
         json.dumps(config_data, indent=2) + "\n", encoding="utf-8"
     )
+    reregister(bundle_dir)
 
     # --- regenerate manifest by hand: "0.2", checksums matching the edited
     # content above (not a fresh write_manifest() call, which would put the

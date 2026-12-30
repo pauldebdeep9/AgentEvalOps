@@ -55,6 +55,20 @@ comparative thresholds are reported, never gate, and say so where they
 print "below"; a bundle without a registered plan, or whose plan no
 longer hashes to the registered value, cannot be judged (exit 2).
 
+**D6's gate amended — 2026-12-30 (R47; owner): a failed run-level policy
+verdict fails it.** The gate read pass^k and nothing else, and said PASS on
+an honest run whose policy verdict was fail. When the plan registered the
+policy rules (plan version "3", ADR-0007 as amended), a verdict of `fail`
+is GATE: FAIL, its reason line giving `policy.json`'s own notes; `warn` and
+`pass` are printed and do not gate; a verdict that cannot be read cannot be
+judged. A plan of version "1" or "2" registered no rules: the verdict is
+printed as not registered and does not gate, so no older bundle's gate
+verdict changes. Exit codes stay 0, 1 and 2. The gate judges what the
+bundle records and does not derive verdicts again; `rescore` does. A
+verdict edited alone that still validates therefore passes the gate and is
+a DIFFER at rescore: whether the gate should rescore first is `ROADMAP.md`
+R49.
+
 **Release week moved — 2026-10-31 (owner decision, W25 checkpoint).** v0.5
 moves from Jan 4–10 to **Jan 25–31, 2027**, so D2's "the target week (Jan
 4–10, 2027) is unchanged" no longer holds. At the checkpoint R22 was only

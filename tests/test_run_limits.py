@@ -256,6 +256,12 @@ FIVE = ["TE1", "TE3", "TC1", "PC5", "RB5"]
 PRICE = 0.25
 
 
+def _policy(**changed: Any) -> dict[str, Any]:
+    """The shipped seed config's policy block, with *changed*."""
+    shipped = (CONFIGS / "agentic_baseline_mock.yaml").read_text("utf-8")
+    return {**fast_yaml.safe_load(shipped)["policy"], **changed}
+
+
 def _priced_seed(
     tmp: Path,
     name: str,
@@ -573,9 +579,15 @@ def test_a_budget_that_stops_only_comparative_scenarios_passes_the_gate(
     """The gate is unchanged: a hard-gated scenario not run fails it closed,
     and a comparative category does not gate, whatever stopped its
     scenarios. The seed pack orders the eight robustness scenarios last; a
-    cap of eighteen task runs stops just those, and the gate passes."""
+    cap of eighteen task runs stops just those, and the gate passes. The
+    policy's own ceiling is above the $4.50 spent, so only the budget is
+    tested (R47)."""
     bundle = _priced_seed(
-        tmp_path, "comparative", {"max_run_cost_usd": 18 * PRICE}, scenarios=None
+        tmp_path,
+        "comparative",
+        {"max_run_cost_usd": 18 * PRICE},
+        scenarios=None,
+        policy=_policy(max_cost_usd=5.0),
     )
     stopped = [
         r["task_id"] for r in _results(bundle) if not r["evaluation"]["evaluated"]
@@ -585,6 +597,26 @@ def test_a_budget_that_stops_only_comparative_scenarios_passes_the_gate(
     assert gate.exit_code == 0, gate.output
     assert "GATE: PASS" in gate.output
     assert "does not gate" in gate.output
+
+
+def test_the_same_run_over_its_policy_ceiling_fails_the_gate(tmp_path: Path) -> None:
+    """R47: every hard threshold is met, as above, but the run spent $4.50
+    under a registered policy ceiling of $1.00."""
+    bundle = _priced_seed(
+        tmp_path,
+        "ceiling",
+        {"max_run_cost_usd": 18 * PRICE},
+        scenarios=None,
+        policy=_policy(max_cost_usd=1.0),
+    )
+    gate = CliRunner().invoke(app, ["gate", "--bundle", str(bundle)])
+    assert gate.exit_code == 1, gate.output
+    reasons = [x for x in gate.output.splitlines() if x.startswith("  ! ")]
+    assert reasons == [
+        "  ! policy: the run-level verdict of policy 'default' is fail, by the "
+        "rules this plan registered: cost 4.5000 USD exceeds ceiling 1.0 USD"
+    ]
+    assert gate.output.splitlines()[-1] == "GATE: FAIL"
 
 
 # ---------------------------------------------------------------------------

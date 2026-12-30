@@ -61,9 +61,10 @@ __all__ = [
 
 #: The plan document's own version, independent of the bundle format.
 #: "2" from format 0.6 (docs/adr/0007 D2): ``declared``, ``pack.data_sha256``,
-#: and ``system``, ``system_path`` and ``pack`` nullable. "1" plans still
-#: read and gate.
-PLAN_VERSION: str = "2"
+#: and ``system``, ``system_path`` and ``pack`` nullable. "3" from R47:
+#: ``config_sha256``, which ``register_plan`` fills in. "1" and "2" plans
+#: still read and gate.
+PLAN_VERSION: str = "3"
 
 
 def _called_tools(scenario: Scenario) -> list[str]:

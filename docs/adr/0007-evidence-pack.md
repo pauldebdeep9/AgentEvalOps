@@ -2,6 +2,27 @@
 
 ## Status
 
+**Amended — 2026-12-30 (R47; owner): plan version "3" registers the run's
+configuration.**
+1. **`config_sha256`.** A new plan records the sha256 of the bytes
+   `config.json` will hold -- the policy rules, the evaluators, the model
+   and all else that file records -- before the first task runs. One function
+   (`bundles/writer.render_config`) renders those bytes at registration, at
+   the write on every exit path, and in rescore. The CLI copies the
+   configuration once, before anything can change it, and renders both from
+   the copy.
+2. **`validate-bundle` holds `config.json` to it.** A version "3" plan
+   without the field is an error, and so is a version this code does not
+   know: read as an older plan, it would hold nothing. Versions "1" and "2"
+   are read as before, except in a bundle that says the running package
+   wrote it: that package writes only "3", so an older version there is a
+   new plan relabelled to switch these rules off, and is an error.
+3. **Nothing else changes.** No other file or field; the format stays 0.6,
+   which had not been tagged.
+4. **The plan can be checked from outside the bundle.** `run` prints its
+   whole sha256 at registration, and `validate-bundle`, `gate` and
+   `rescore` take it as `--plan-sha256` (ADR-0008 decision 9, as amended).
+
 **R28 (b2) built — 2026-11-02** (`9161d38`, `ba52628`, `3a2d0bc`; ROADMAP
 R28 met). The 0.6 bump reached `main` as one squashed commit (40 files).
 Where the build adds to the text and the decisions:

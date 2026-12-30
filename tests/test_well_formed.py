@@ -4,11 +4,12 @@ R46, decision 1)."""
 from __future__ import annotations
 
 import json
+from collections import OrderedDict, namedtuple
 from typing import Any
 
 import pytest
 
-from agentevalops.core.text import well_formed
+from agentevalops.core.text import printable, well_formed
 
 HIGH, LOW, LAST_HIGH, LAST_LOW = "\ud800", "\udc00", "\udbff", "\udfff"
 MARK = "\ufffd"
@@ -114,3 +115,30 @@ def test_a_shared_container_is_gone_through_once(kind: Any, text: str) -> None:
         assert isinstance(out, kind)
         out = out[keys[0]]
     assert out == well_formed(text)
+
+
+def test_a_subclass_of_a_container_or_a_string_is_gone_through() -> None:
+    """R47 review: each kind is asked with isinstance, not by exact type."""
+
+    class Text(str):
+        pass
+
+    class Items(list):  # type: ignore[type-arg]
+        pass
+
+    Pair = namedtuple("Pair", "left right")
+    assert well_formed(OrderedDict(a="\ud83d")) == {"a": "\ufffd"}
+    assert well_formed(Items(["\ud83d"])) == ["\ufffd"]
+    assert well_formed(Pair("\ud83d", 1)) == ("\ufffd", 1)
+    assert well_formed(Text("\ud83d")) == "\ufffd"
+
+
+def test_printable_leaves_nothing_a_terminal_acts_on() -> None:
+    """Every code point: a control character, a line or paragraph separator,
+    a direction mark or half a pair is escaped, and all else is kept."""
+    every = [chr(n) for n in range(0x110000)]
+    shown = printable("".join(every))
+    assert shown.isprintable()
+    assert printable("\x1b\x9b\u202e\n\ud83d") == "\\x1b\\x9b\\u202e\\n\\ud83d"
+    kept = "".join(c for c in every if c.isprintable())
+    assert printable(kept) == kept
